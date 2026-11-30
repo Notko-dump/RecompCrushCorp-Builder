@@ -56,24 +56,36 @@ NATURAL_COMPARE_REPLACEMENT = """
 """
 
 REQUIRED_PACKAGES = {
+    "com.unity.2d.spriteshape": "10.1.1",
     "com.unity.addressables": "2.3.1",
     "com.unity.ai.navigation": "2.0.5",
     "com.unity.animation.rigging": "1.3.1",
-    "com.unity.burst": "1.8.18",
+    "com.unity.burst": "1.8.31",
     "com.unity.cinemachine": "3.1.2",
-    "com.unity.collections": "2.5.1",
-    "com.unity.entities": "1.3.8",
-    "com.unity.entities.graphics": "1.3.8",
+    "com.unity.collections": "2.7.1",
+    "com.unity.entities": "1.5.0",
+    "com.unity.entities.graphics": "1.5.0",
     "com.unity.inputsystem": "1.18.0",
-    "com.unity.mathematics": "1.3.2",
+    "com.unity.mathematics": "1.3.3",
     "com.unity.nuget.newtonsoft-json": "3.2.1",
-    "com.unity.physics": "1.3.8",
+    "com.unity.physics": "1.5.0",
     "com.unity.postprocessing": "3.4.0",
+    "com.unity.probuilder": "6.1.4",
     "com.unity.render-pipelines.universal": "17.0.3",
     "com.unity.timeline": "1.8.7",
     "com.unity.ugui": "2.0.0",
     "com.unity.visualeffectgraph": "17.0.3",
+    "com.unity.visualscripting": "1.9.13",
+    "com.unity.xr.interaction.toolkit": "3.7.0",
     "jp.lilxyzw.liltoon": "https://github.com/lilxyzw/lilToon.git?path=Assets/lilToon#1.8.5",
+}
+
+FORCE_UPGRADE_PACKAGES = {
+    "com.unity.burst": "1.8.31",
+    "com.unity.collections": "2.7.1",
+    "com.unity.entities": "1.5.0",
+    "com.unity.entities.graphics": "1.5.0",
+    "com.unity.physics": "1.5.0",
 }
 
 
@@ -132,8 +144,11 @@ def merge_manifest(project_root: Path) -> None:
     deps = data.setdefault("dependencies", {})
     for pkg, ver in REQUIRED_PACKAGES.items():
         deps.setdefault(pkg, ver)
+    for pkg, ver in FORCE_UPGRADE_PACKAGES.items():
+        deps[pkg] = ver
     manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"Updated Packages/manifest.json ({len(deps)} dependencies)")
+    print(json.dumps(data, indent=2))
 
 
 def main() -> int:
