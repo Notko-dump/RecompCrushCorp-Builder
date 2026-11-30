@@ -128,8 +128,8 @@ using Unity.Entities;
 using Unity.Transforms;
 using UnityEngine;
 
-namespace PerfectOrder.City;
-
+namespace PerfectOrder.City
+{
 [BurstCompile]
 public partial struct BuildingSystemInitializer : ISystem
 {
@@ -198,6 +198,7 @@ public partial struct BuildingSystemInitializer : ISystem
 \t\tecb.Dispose();
 \t}
 }
+}
 """,
     "BuildingSystem.cs": """using PerfectOrder.City;
 using Unity.Collections;
@@ -207,8 +208,8 @@ using Unity.Rendering;
 using Unity.Transforms;
 using UnityEngine;
 
-namespace PerfectOrder.Destruction;
-
+namespace PerfectOrder.Destruction
+{
 public partial struct BuildingSystem : ISystem
 {
 \tpublic partial struct DisableJob : IJobEntity
@@ -297,6 +298,7 @@ public partial struct BuildingSystem : ISystem
 \t\tecb.Dispose();
 \t}
 }
+}
 """,
 }
 
@@ -367,14 +369,23 @@ def remove_dummy_liltoon_shaders(assets_dir: Path) -> None:
     shader_dir = assets_dir / "Shader"
     if not shader_dir.exists():
         return
-    for shader in shader_dir.glob("*lilToon*.shader"):
-        content = shader.read_text(encoding="utf-8", errors="replace")
-        if "DummyShaderTextExporter" in content:
-            shader.unlink()
-            meta = shader.with_name(shader.name + ".meta")
-            if meta.exists():
-                meta.unlink()
-            print(f"Removed dummy lilToon shader stub (replaced by package): {shader.name}")
+    patterns = (
+        "*lilToon*.shader",
+        "TextMeshPro_*.shader",
+        "Hidden_ProBuilder_*.shader",
+        "Universal Render Pipeline_2D_Sprite-Lit-Default.shader",
+    )
+    removed = 0
+    for pattern in patterns:
+        for shader in shader_dir.glob(pattern):
+            content = shader.read_text(encoding="utf-8", errors="replace")
+            if "DummyShaderTextExporter" in content:
+                shader.unlink()
+                meta = shader.with_name(shader.name + ".meta")
+                if meta.exists():
+                    meta.unlink()
+                removed += 1
+    print(f"Removed {removed} dummy UPM shader stubs (replaced by packages)")
 
 
 def merge_manifest(project_root: Path) -> None:

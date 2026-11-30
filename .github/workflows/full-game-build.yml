@@ -179,7 +179,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/_github_home/.cache/unity3d" "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity"
 
       - name: Restore Unity Library cache
-        uses: actions/cache@v4
+        id: library-cache
+        uses: actions/cache/restore@v4
         with:
           path: unity-project/Library
           key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
@@ -198,6 +199,14 @@ jobs:
           buildMethod: ${{ inputs.skip_player_build && 'RecompCrushCorp.Editor.CrushBuildCli.ValidateProject' || (inputs.target_platform == 'Android' && 'RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid' || 'RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64') }}
           buildName: CrushCorpRecomp
           buildsPath: builds
+
+      - name: Save Unity Library cache
+        if: ${{ always() && steps.library-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: unity-project/Library
+          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
 
       - name: Normalize Unity build output path
         if: ${{ !inputs.skip_player_build }}
