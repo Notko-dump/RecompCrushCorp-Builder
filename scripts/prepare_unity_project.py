@@ -120,6 +120,33 @@ def remove_windows_only_native_plugins(assets_dir: Path) -> None:
             print(f"Removed Windows-only native plugin: {dll_path}")
 
 
+def remove_duplicate_unity_plugins(assets_dir: Path) -> None:
+    plugins_dir = assets_dir / "Plugins"
+    if not plugins_dir.exists():
+        return
+
+    duplicate_prefixes = (
+        "Unity.",
+        "UnityEngine.",
+        "Autodesk.Fbx",
+        "Newtonsoft.Json.dll",
+        "System.",
+        "Mono.",
+        "mscorlib.dll",
+        "netstandard.dll",
+    )
+    removed = 0
+    for dll_path in list(plugins_dir.rglob("*.dll")):
+        name = dll_path.name
+        if name.startswith(duplicate_prefixes):
+            dll_path.unlink()
+            meta = dll_path.with_name(name + ".meta")
+            if meta.exists():
+                meta.unlink()
+            removed += 1
+    print(f"Removed {removed} duplicate Unity/framework DLLs from Assets/Plugins (supplied by UPM/Editor)")
+
+
 def remove_dummy_liltoon_shaders(assets_dir: Path) -> None:
     shader_dir = assets_dir / "Shader"
     if not shader_dir.exists():
@@ -163,6 +190,7 @@ def main() -> int:
 
     patch_scripts(assets_dir)
     remove_windows_only_native_plugins(assets_dir)
+    remove_duplicate_unity_plugins(assets_dir)
     remove_dummy_liltoon_shaders(assets_dir)
     merge_manifest(project_root)
     return 0
