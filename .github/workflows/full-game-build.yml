@@ -1,0 +1,145 @@
+name: Full Game Recompile Build (Linux & Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_platform:
+        description: "Unity build target"
+        required: true
+        default: "StandaloneLinux64"
+        type: choice
+        options:
+          - StandaloneLinux64
+          - Android
+      skip_player_build:
+        description: "Only run AssetRipper export + Unity script/shader validation"
+        required: true
+        default: false
+        type: boolean
+
+jobs:
+  build-full-game:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: ${{ inputs.target_platform != 'Android' }}
+          dotnet: false
+          haskell: true
+          large-packages: true
+          docker-images: true
+
+      - name: Configure temporary 12G swap for AssetRipper
+        run: |
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h /
+
+      - name: Download and extract shipped game archive
+        env:
+          GAME_ARCHIVE_URL: ${{ secrets.GAME_ARCHIVE_URL }}
+        run: |
+          test -n "$GAME_ARCHIVE_URL"
+          mkdir -p /tmp/game_dl /tmp/game_build
+          UUID=$(curl -sL "$GAME_ARCHIVE_URL" | grep -oP 'name="uuid" value="\K[^"]+' | head -n 1 || true)
+          DL_URL="$GAME_ARCHIVE_URL"
+          if [ -n "$UUID" ]; then
+            DL_URL="${GAME_ARCHIVE_URL}&confirm=t&uuid=${UUID}"
+          fi
+          curl -fL --retry 10 --retry-delay 2 -o /tmp/game_dl/game.7z "$DL_URL"
+          7z x -y -o/tmp/game_build /tmp/game_dl/game.7z >/dev/null
+          rm -rf /tmp/game_dl
+          ls -la /tmp/game_build
+
+      - name: Download AssetRipper 2.0.0 and export Unity project
+        run: |
+          mkdir -p /tmp/assetripper /tmp/unity-export
+          curl -fL -o /tmp/assetripper.tar.xz "https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz"
+          echo "6f5d4352d36795b944243eb3ec790ec37dbca6d6756e52605bc8616e042d384e  /tmp/assetripper.tar.xz" | sha256sum -c -
+          tar -xf /tmp/assetripper.tar.xz -C /tmp/assetripper
+          rm -f /tmp/assetripper.tar.xz
+          /tmp/assetripper/AssetRipper.GUI.Free --headless --port 54322 --log-path /tmp/assetripper.log >/dev/null 2>&1 &
+          RIP_PID=$!
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:54322/ >/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -fsS -o /dev/null \
+            -d "BundledAssetsExportMode=DirectExport" \
+            -d "ScriptContentLevel=Level2" \
+            -d "AudioExportFormat=Default" \
+            -d "ImageExportFormat=Png" \
+            -d "LightmapTextureExportFormat=Image" \
+            -d "SpriteExportMode=Yaml" \
+            -d "ShaderExportMode=Dummy" \
+            -d "TextExportMode=Parse" \
+            -d "ScriptLanguageVersion=AutoSafe" \
+            -d "ScriptExportMode=Hybrid" \
+            http://127.0.0.1:54322/Settings/Update
+          SRC_DIR=$(find /tmp/game_build -maxdepth 2 -type d -name "*_Data" -printf "%h\n" | head -n 1)
+          echo "Detected game root: $SRC_DIR"
+          curl -fsS -o /dev/null --data-urlencode "Path=$SRC_DIR" http://127.0.0.1:54322/LoadFolder
+          curl -fsS -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject
+          kill "$RIP_PID" || true
+          wait "$RIP_PID" || true
+          rm -rf /tmp/game_build /tmp/assetripper
+          sudo swapoff /swapfile
+          sudo rm -f /swapfile
+          mv /tmp/unity-export/ExportedProject unity-project
+          df -h /
+
+      - name: Setup Rust and build crush_native (${{ inputs.target_platform }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target_platform == 'Android' && 'aarch64-linux-android' || 'x86_64-unknown-linux-gnu' }}
+
+      - name: Compile crush_native and patch Unity project
+        run: |
+          if [ "${{ inputs.target_platform }}" = "Android" ]; then
+            cargo install cargo-ndk --locked
+            mkdir -p unity-project/Assets/Plugins/Android
+            (cd native/crush_native && cargo ndk -t arm64-v8a -o ../../unity-project/Assets/Plugins/Android build --release)
+          else
+            cargo build --release --manifest-path native/crush_native/Cargo.toml
+            mkdir -p unity-project/Assets/Plugins/x86_64
+            cp native/crush_native/target/release/libcrush_native.so unity-project/Assets/Plugins/x86_64/
+          fi
+          mkdir -p unity-project/Assets/Scripts/Native unity-project/Assets/Editor
+          cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/
+          cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
+          python3 scripts/prepare_unity_project.py unity-project
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Audit exported Unity project with RecompCrushCorp.Cli
+        run: |
+          dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- audit-unity-export unity-project --json
+
+      - name: Build Unity Player (${{ inputs.target_platform }})
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          targetPlatform: ${{ inputs.target_platform }}
+          projectPath: unity-project
+          buildMethod: ${{ inputs.skip_player_build && 'RecompCrushCorp.Editor.CrushBuildCli.ValidateProject' || (inputs.target_platform == 'Android' && 'RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid' || 'RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64') }}
+          buildName: CrushCorpRecomp
+          buildsPath: builds
+
+      - name: Upload built game artifact
+        if: ${{ !inputs.skip_player_build }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrushCorpRecomp-${{ inputs.target_platform }}
+          path: builds/${{ inputs.target_platform }}
+          if-no-files-found: error

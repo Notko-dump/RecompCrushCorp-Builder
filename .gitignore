@@ -1,0 +1,37 @@
+# Shipped game build & archives (copyrighted / oversized binaries)
+Alpha_v0.2.1e/
+unity-export/
+unity-project/
+*.7z
+*.zip
+
+# Decompiled third-party game assemblies (keep local unless explicitly managed in a private repo)
+recomp-src/
+
+# Local agent tools and runtimes
+.agents/
+unity-bridge/prebuilt/
+
+# .NET build artifacts
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+
+# Rust build artifacts
+target/
+
+# Unity Editor generated directories (for future Unity project export)
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+
+# Secrets & environment files
+.env
+.env.*
+*.ulf
