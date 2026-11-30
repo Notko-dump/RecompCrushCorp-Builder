@@ -133,21 +133,44 @@ jobs:
           UNITY_BIN="${{ inputs.unity_path }}"
           test -x "$UNITY_BIN"
           pkill -f LicensingClient || true
-          mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
+          rm -rf "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject
+          mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject/Assets /usr/share/unity3d/config /var/lib/dbus
+          cat <<'EOF' > /usr/share/unity3d/config/services-config.json
+          {
+            "licensingServiceBaseUrl": "",
+            "enableEntitlementLicensing": true,
+            "enableFloatingApi": true,
+            "clientConnectTimeoutSec": 5,
+            "clientHandshakeTimeoutSec": 10
+          }
+          EOF
+
+          UNITY_SERIAL=""
           if [ -n "$UNITY_LICENSE" ]; then
-            printf '%s\n' "$UNITY_LICENSE" > /tmp/Unity_lic.ulf
-            cp /tmp/Unity_lic.ulf "$HOME/.local/share/unity3d/Unity/Unity_lic.ulf"
-            "$UNITY_BIN" \
-              -batchmode \
-              -nographics \
-              -quit \
-              -manualLicenseFile /tmp/Unity_lic.ulf \
-              ${UNITY_EMAIL:+-username "$UNITY_EMAIL"} \
-              ${UNITY_PASSWORD:+-password "$UNITY_PASSWORD"} \
-              -logFile - || true
+            UNITY_SERIAL=$(python3 -c 'import base64,os,re; m=re.search(r"<DeveloperData Value=\"([^\"]+)\"/>", os.environ["UNITY_LICENSE"]); print(base64.b64decode(m.group(1)).decode("latin1")[4:] if m else "")')
           fi
+          if [ -z "$UNITY_SERIAL" ]; then
+            echo "ERROR: Could not extract UNITY_SERIAL from UNITY_LICENSE." >&2
+            exit 1
+          fi
+          if [[ "$UNITY_SERIAL" == F* ]]; then
+            echo "Randomizing machine ID for personal license activation"
+            (dbus-uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid | tr -d '-') > /etc/machine-id
+            ln -sf /etc/machine-id /var/lib/dbus/machine-id
+          fi
+
+          "$UNITY_BIN" \
+            -batchmode \
+            -nographics \
+            -quit \
+            -serial "$UNITY_SERIAL" \
+            -username "$UNITY_EMAIL" \
+            -password "$UNITY_PASSWORD" \
+            -projectPath /tmp/BlankProject \
+            -logFile -
+
           METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64"
-          TARGET="Linux64"
+          TARGET="StandaloneLinux64"
           if [ "${{ inputs.target_platform }}" = "Android" ]; then
             METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid"
             TARGET="Android"
@@ -155,17 +178,18 @@ jobs:
           if [ "${{ inputs.skip_player_build }}" = "true" ]; then
             METHOD="RecompCrushCorp.Editor.CrushBuildCli.ValidateProject"
           fi
+
           "$UNITY_BIN" \
             -batchmode \
             -nographics \
             -quit \
-            ${UNITY_EMAIL:+-username "$UNITY_EMAIL"} \
-            ${UNITY_PASSWORD:+-password "$UNITY_PASSWORD"} \
             -projectPath "$PWD/unity-project" \
             -buildTarget "$TARGET" \
             -executeMethod "$METHOD" \
             -logFile -
-          rm -f /tmp/Unity_lic.ulf
+
+          "$UNITY_BIN" -quit -batchmode -nographics -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
+          rm -rf /tmp/BlankProject
 
       - name: Save Unity Library cache
         if: ${{ success() && steps.library-cache.outputs.cache-hit != 'true' }}
