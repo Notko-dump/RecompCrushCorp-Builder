@@ -139,9 +139,9 @@ jobs:
           pkill -f LicensingClient || true
           pkill -x pulseaudio || true
 
-          if ! dpkg -s pulseaudio libasound2-plugins >/dev/null 2>&1; then
+          if ! dpkg -s pulseaudio libasound2-plugins gcc >/dev/null 2>&1; then
             DEBIAN_FRONTEND=noninteractive apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pulseaudio libasound2-plugins alsa-utils >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pulseaudio libasound2-plugins alsa-utils gcc >/dev/null
           fi
           cat <<'EOF' > /etc/asound.conf
           pcm.!default {
@@ -151,8 +151,116 @@ jobs:
             type null
           }
           EOF
-          pulseaudio --daemonize=yes --exit-idle-time=-1 --disable-shm=yes || true
-          pactl load-module module-null-sink sink_name=dummy >/dev/null 2>&1 || true
+
+          cat <<'CEOF' > /tmp/fmod_diag.c
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <errno.h>
+          #include <pthread.h>
+          #include <sched.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/eventfd.h>
+          #include <sys/mman.h>
+          #include <sys/timerfd.h>
+
+          static int is_unity(void) {
+            return program_invocation_short_name && strstr(program_invocation_short_name, "Unity") != NULL;
+          }
+          static int fix_enabled(void) {
+            const char *v = getenv("FMOD_FIX");
+            return v && strcmp(v, "1") == 0;
+          }
+
+          int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize) {
+            static int (*real_fn)(pthread_attr_t *, size_t) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "pthread_attr_setstacksize");
+            if (is_unity() && fix_enabled() && stacksize < 131072) stacksize = 131072;
+            int rc = real_fn(attr, stacksize);
+            if (is_unity() && rc != 0) fprintf(stderr, "[fmod_diag] pthread_attr_setstacksize(%zu) rc=%d\n", stacksize, rc);
+            return rc;
+          }
+
+          int pthread_attr_setschedpolicy(pthread_attr_t *attr, int policy) {
+            static int (*real_fn)(pthread_attr_t *, int) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "pthread_attr_setschedpolicy");
+            if (is_unity() && fix_enabled() && policy != SCHED_OTHER) policy = SCHED_OTHER;
+            int rc = real_fn(attr, policy);
+            if (is_unity() && rc != 0) fprintf(stderr, "[fmod_diag] pthread_attr_setschedpolicy(%d) rc=%d\n", policy, rc);
+            return rc;
+          }
+
+          int pthread_attr_setinheritsched(pthread_attr_t *attr, int inherit) {
+            static int (*real_fn)(pthread_attr_t *, int) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "pthread_attr_setinheritsched");
+            if (is_unity() && fix_enabled()) inherit = PTHREAD_INHERIT_SCHED;
+            int rc = real_fn(attr, inherit);
+            if (is_unity() && rc != 0) fprintf(stderr, "[fmod_diag] pthread_attr_setinheritsched(%d) rc=%d\n", inherit, rc);
+            return rc;
+          }
+
+          int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)(void *), void *arg) {
+            static int (*real_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "pthread_create");
+            int rc = real_fn(thread, attr, start, arg);
+            if (is_unity() && rc != 0) {
+              fprintf(stderr, "[fmod_diag] pthread_create FAILED rc=%d (%s)\n", rc, strerror(rc));
+              if (fix_enabled()) {
+                rc = real_fn(thread, NULL, start, arg);
+                fprintf(stderr, "[fmod_diag] pthread_create(NULL attr) retry rc=%d\n", rc);
+              }
+            }
+            return rc;
+          }
+
+          int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param) {
+            static int (*real_fn)(pthread_t, int, const struct sched_param *) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "pthread_setschedparam");
+            int rc = real_fn(thread, policy, param);
+            if (is_unity() && rc != 0) {
+              fprintf(stderr, "[fmod_diag] pthread_setschedparam(policy=%d) FAILED rc=%d\n", policy, rc);
+              if (fix_enabled()) return 0;
+            }
+            return rc;
+          }
+
+          int sched_setscheduler(pid_t pid, int policy, const struct sched_param *param) {
+            static int (*real_fn)(pid_t, int, const struct sched_param *) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "sched_setscheduler");
+            int rc = real_fn(pid, policy, param);
+            if (is_unity() && rc != 0) {
+              fprintf(stderr, "[fmod_diag] sched_setscheduler(policy=%d) errno=%d (%s)\n", policy, errno, strerror(errno));
+              if (fix_enabled()) { errno = 0; return 0; }
+            }
+            return rc;
+          }
+
+          int timerfd_create(int clockid, int flags) {
+            static int (*real_fn)(int, int) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "timerfd_create");
+            int fd = real_fn(clockid, flags);
+            if (is_unity() && fd < 0) fprintf(stderr, "[fmod_diag] timerfd_create(%d) errno=%d (%s)\n", clockid, errno, strerror(errno));
+            return fd;
+          }
+
+          int eventfd(unsigned int initval, int flags) {
+            static int (*real_fn)(unsigned int, int) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "eventfd");
+            int fd = real_fn(initval, flags);
+            if (is_unity() && fd < 0) fprintf(stderr, "[fmod_diag] eventfd errno=%d (%s)\n", errno, strerror(errno));
+            return fd;
+          }
+
+          int shm_open(const char *name, int oflag, mode_t mode) {
+            static int (*real_fn)(const char *, int, mode_t) = NULL;
+            if (!real_fn) real_fn = dlsym(RTLD_NEXT, "shm_open");
+            int fd = real_fn(name, oflag, mode);
+            if (is_unity() && fd < 0) fprintf(stderr, "[fmod_diag] shm_open(%s) errno=%d (%s)\n", name ? name : "null", errno, strerror(errno));
+            return fd;
+          }
+          CEOF
+          gcc -shared -fPIC -O2 /tmp/fmod_diag.c -o /tmp/fmod_diag.so -ldl -lpthread
 
           rm -rf /usr/share/unity3d/Unity /home/marimo/.local/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" "$HOME/.config/unity3d" /tmp/BlankProject
           mkdir -p /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject/Assets /usr/share/unity3d/config /var/lib/dbus
@@ -180,8 +288,8 @@ jobs:
             ln -sf /etc/machine-id /var/lib/dbus/machine-id
           fi
 
-          UNITY_AUDIO_FLAG=""
-          if ! "$UNITY_BIN" \
+          UNITY_PRELOAD="LD_PRELOAD=/tmp/fmod_diag.so"
+          if ! env $UNITY_PRELOAD "$UNITY_BIN" \
             -batchmode \
             -nographics \
             -quit \
@@ -190,16 +298,14 @@ jobs:
             -password "$UNITY_PASSWORD" \
             -projectPath /tmp/BlankProject \
             -logFile -; then
-            echo "Unity activation with ALSA/PulseAudio failed; cleaning stale license and retrying with -noaudio"
-            "$UNITY_BIN" -quit -batchmode -nographics -noaudio -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
+            echo "Unity activation probe 1 failed; retrying with FMOD_FIX=1"
             rm -rf /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
             mkdir -p /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
-            UNITY_AUDIO_FLAG="-noaudio"
-            "$UNITY_BIN" \
+            UNITY_PRELOAD="LD_PRELOAD=/tmp/fmod_diag.so FMOD_FIX=1"
+            env $UNITY_PRELOAD "$UNITY_BIN" \
               -batchmode \
               -nographics \
               -quit \
-              -noaudio \
               -serial "$UNITY_SERIAL" \
               -username "$UNITY_EMAIL" \
               -password "$UNITY_PASSWORD" \
@@ -218,17 +324,16 @@ jobs:
           fi
 
           BUILD_RC=0
-          "$UNITY_BIN" \
+          env $UNITY_PRELOAD "$UNITY_BIN" \
             -batchmode \
             -nographics \
             -quit \
-            ${UNITY_AUDIO_FLAG} \
             -projectPath "$PWD/unity-project" \
             -buildTarget "$TARGET" \
             -executeMethod "$METHOD" \
             -logFile - || BUILD_RC=$?
 
-          "$UNITY_BIN" -quit -batchmode -nographics ${UNITY_AUDIO_FLAG} -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
+          env $UNITY_PRELOAD "$UNITY_BIN" -quit -batchmode -nographics -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
           rm -rf /tmp/BlankProject
           exit "$BUILD_RC"
 
