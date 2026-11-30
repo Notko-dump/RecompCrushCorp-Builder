@@ -132,7 +132,28 @@ jobs:
         run: |
           UNITY_BIN="${{ inputs.unity_path }}"
           test -x "$UNITY_BIN"
+          export HOME=/root
+          export XDG_RUNTIME_DIR=/tmp/xdg-root
+          mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
           pkill -f LicensingClient || true
+          pkill -x pulseaudio || true
+
+          if ! dpkg -s pulseaudio libasound2-plugins >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pulseaudio libasound2-plugins alsa-utils >/dev/null
+          fi
+          cat <<'EOF' > /etc/asound.conf
+          pcm.!default {
+            type null
+          }
+          ctl.!default {
+            type null
+          }
+          EOF
+          pulseaudio --daemonize=yes --exit-idle-time=-1 --disable-shm=yes || true
+          pactl load-module module-null-sink sink_name=dummy >/dev/null 2>&1 || true
+
           rm -rf "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject
           mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject/Assets /usr/share/unity3d/config /var/lib/dbus
           cat <<'EOF' > /usr/share/unity3d/config/services-config.json
@@ -159,7 +180,8 @@ jobs:
             ln -sf /etc/machine-id /var/lib/dbus/machine-id
           fi
 
-          "$UNITY_BIN" \
+          UNITY_AUDIO_FLAG=""
+          if ! "$UNITY_BIN" \
             -batchmode \
             -nographics \
             -quit \
@@ -167,7 +189,20 @@ jobs:
             -username "$UNITY_EMAIL" \
             -password "$UNITY_PASSWORD" \
             -projectPath /tmp/BlankProject \
-            -logFile -
+            -logFile -; then
+            echo "Unity activation with ALSA/PulseAudio failed; retrying with -noaudio"
+            UNITY_AUDIO_FLAG="-noaudio"
+            "$UNITY_BIN" \
+              -batchmode \
+              -nographics \
+              -quit \
+              -noaudio \
+              -serial "$UNITY_SERIAL" \
+              -username "$UNITY_EMAIL" \
+              -password "$UNITY_PASSWORD" \
+              -projectPath /tmp/BlankProject \
+              -logFile -
+          fi
 
           METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64"
           TARGET="StandaloneLinux64"
@@ -179,17 +214,20 @@ jobs:
             METHOD="RecompCrushCorp.Editor.CrushBuildCli.ValidateProject"
           fi
 
+          BUILD_RC=0
           "$UNITY_BIN" \
             -batchmode \
             -nographics \
             -quit \
+            ${UNITY_AUDIO_FLAG} \
             -projectPath "$PWD/unity-project" \
             -buildTarget "$TARGET" \
             -executeMethod "$METHOD" \
-            -logFile -
+            -logFile - || BUILD_RC=$?
 
-          "$UNITY_BIN" -quit -batchmode -nographics -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
+          "$UNITY_BIN" -quit -batchmode -nographics ${UNITY_AUDIO_FLAG} -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
           rm -rf /tmp/BlankProject
+          exit "$BUILD_RC"
 
       - name: Save Unity Library cache
         if: ${{ success() && steps.library-cache.outputs.cache-hit != 'true' }}
