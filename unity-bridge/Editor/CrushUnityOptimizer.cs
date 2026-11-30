@@ -50,7 +50,16 @@ namespace RecompCrushCorp.Editor
             OptimizeTextures();
             OptimizeAudioClips();
             AssetDatabase.SaveAssets();
+            ReleaseEditorMemory();
             Debug.Log("[RecompCrushCorp] Texture and audio optimization pass complete.");
+        }
+
+        public static void ReleaseEditorMemory()
+        {
+            EditorUtility.UnloadUnusedAssetsImmediate(true);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
 
         public static ValidationSummary ValidateProjectAssets()
@@ -65,6 +74,7 @@ namespace RecompCrushCorp.Editor
             int brokenMaterials = 0;
             int dummyShaders = 0;
 
+            int scanned = 0;
             foreach (string guid in materialGuids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
@@ -102,12 +112,20 @@ namespace RecompCrushCorp.Editor
                     dummyShaders++;
                     Debug.LogWarning("[RecompCrushCorp] Hidden/dummy shader '" + mat.shader.name + "' on " + path);
                 }
+
+                scanned++;
+                if (scanned % 150 == 0)
+                {
+                    EditorUtility.UnloadUnusedAssetsImmediate(true);
+                }
             }
 
             if (repairedMaterials > 0)
             {
                 AssetDatabase.SaveAssets();
             }
+
+            ReleaseEditorMemory();
 
             string[] animatorGuids = AssetDatabase.FindAssets("t:RuntimeAnimatorController");
             string[] sceneGuids = AssetDatabase.FindAssets("t:Scene");
@@ -240,7 +258,13 @@ namespace RecompCrushCorp.Editor
                     }
 
                     AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
-                    AudioClipLoadType targetLoadType = clip != null && clip.length > StreamingAudioThresholdSeconds
+                    double clipLength = clip != null ? clip.length : 0.0;
+                    if (clip != null)
+                    {
+                        Resources.UnloadAsset(clip);
+                    }
+
+                    AudioClipLoadType targetLoadType = clipLength > StreamingAudioThresholdSeconds
                         ? AudioClipLoadType.Streaming
                         : AudioClipLoadType.CompressedInMemory;
 

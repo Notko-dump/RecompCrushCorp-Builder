@@ -74,6 +74,7 @@ namespace RecompCrushCorp.Editor
                 options = BuildOptions.CompressWithLz4
             };
 
+            CrushUnityOptimizer.ReleaseEditorMemory();
             BuildReport report = BuildPipeline.BuildPlayer(options);
             if (report.summary.result != BuildResult.Succeeded)
             {
