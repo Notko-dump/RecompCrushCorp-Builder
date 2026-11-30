@@ -303,6 +303,80 @@ public partial struct BuildingSystem : ISystem
 }
 
 
+SIMPLE_SKYBOX_SHADER = """Shader "OccaSoftware/SuperSimpleSkybox"
+{
+\tProperties
+\t{
+\t\t_SkyColor ("Sky Color", Color) = (0.28, 0.55, 0.90, 1)
+\t\t_HorizonColor ("Horizon Color", Color) = (0.72, 0.86, 0.98, 1)
+\t\t_GroundColor ("Ground Color", Color) = (0.22, 0.25, 0.28, 1)
+\t\t_SunColor ("Sun Color", Color) = (1.0, 0.96, 0.85, 1)
+\t}
+\tSubShader
+\t{
+\t\tTags { "Queue"="Background" "RenderType"="Background" "PreviewType"="Skybox" }
+\t\tCull Off
+\t\tZWrite Off
+\t\tPass
+\t\t{
+\t\t\tCGPROGRAM
+\t\t\t#pragma vertex vert
+\t\t\t#pragma fragment frag
+\t\t\t#include "UnityCG.cginc"
+
+\t\t\tfixed4 _SkyColor;
+\t\t\tfixed4 _HorizonColor;
+\t\t\tfixed4 _GroundColor;
+\t\t\tfixed4 _SunColor;
+
+\t\t\tstruct appdata { float4 vertex : POSITION; };
+\t\t\tstruct v2f { float4 pos : SV_POSITION; float3 dir : TEXCOORD0; };
+
+\t\t\tv2f vert(appdata v)
+\t\t\t{
+\t\t\t\tv2f o;
+\t\t\t\to.pos = UnityObjectToClipPos(v.vertex);
+\t\t\t\to.dir = v.vertex.xyz;
+\t\t\t\treturn o;
+\t\t\t}
+
+\t\t\tfixed4 frag(v2f i) : SV_Target
+\t\t\t{
+\t\t\t\tfloat3 d = normalize(i.dir);
+\t\t\t\tfloat h = d.y;
+\t\t\t\tfixed3 col = h >= 0.0
+\t\t\t\t\t? lerp(_HorizonColor.rgb, _SkyColor.rgb, pow(saturate(h), 0.55))
+\t\t\t\t\t: lerp(_HorizonColor.rgb, _GroundColor.rgb, pow(saturate(-h), 0.55));
+\t\t\t\tfloat sunAmt = pow(saturate(dot(d, normalize(_WorldSpaceLightPos0.xyz))), 96.0);
+\t\t\t\tcol += _SunColor.rgb * sunAmt * 0.6;
+\t\t\t\treturn fixed4(col, 1.0);
+\t\t\t}
+\t\t\tENDCG
+\t\t}
+\t}
+}
+"""
+
+PACKAGE_DUMMY_SHADER_PREFIXES = (
+    "lilToon",
+    "Hidden/lilToon",
+    "_lil/",
+    "TextMeshPro/",
+    "Hidden/ProBuilder/",
+    "Universal Render Pipeline/",
+    "Hidden/Universal Render Pipeline/",
+    "TerrainEngine/",
+    "Hidden/TerrainEngine/",
+    "Sprites/",
+    "UI/",
+    "Skybox/",
+    "Hidden/Shader Graphs/",
+)
+
+SHADER_NAME_RE = re.compile(r'^\s*Shader\s+"([^"]+)"', re.MULTILINE)
+META_GUID_RE = re.compile(r"^guid:\s*([0-9a-fA-F]{32})\s*$", re.MULTILINE)
+
+
 def patch_scripts(assets_dir: Path) -> None:
     for pattern in ("AssemblyTypeRegistry.cs*", "__JobReflectionRegistrationOutput__*.cs*", "__UnmanagedPostProcessorOutput__*.cs*"):
         for match in assets_dir.rglob(pattern):
@@ -319,6 +393,22 @@ def patch_scripts(assets_dir: Path) -> None:
         updated = DOTS_GEN_ATTR_RE.sub("", updated)
         if cs_file.name == "SaveLoadMenu.cs":
             updated = SHLWAPI_DECL_RE.sub(NATURAL_COMPARE_REPLACEMENT, updated)
+        elif cs_file.name == "UserDataManager.cs":
+            updated = re.sub(
+                r"(public void ChangeResolution\(int width, int height\)\s*\{)",
+                r"\1\n\t\t\t\tif (width < 640 || height < 480)\n\t\t\t\t{\n\t\t\t\t\twidth = Screen.currentResolution.width >= 640 ? Screen.currentResolution.width : 1280;\n\t\t\t\t\theight = Screen.currentResolution.height >= 480 ? Screen.currentResolution.height : 720;\n\t\t\t\t}",
+                updated,
+            )
+            updated = re.sub(
+                r"(public void SetPostProcessingVolume\(Volume volume\)\s*\{)",
+                r"\1\n\t\t\t\tif (volume == null || volume.profile == null)\n\t\t\t\t{\n\t\t\t\t\treturn;\n\t\t\t\t}",
+                updated,
+            )
+        elif cs_file.name == "PostProcessingVolume.cs":
+            updated = updated.replace(
+                "Volume component = GetComponent<Volume>();",
+                "Volume component = GetComponent<Volume>();\n\t\t\t\tif (component == null) { yield break; }",
+            )
         if updated != text:
             cs_file.write_text(updated, encoding="utf-8")
             print(f"Patched script: {cs_file}")
@@ -365,27 +455,44 @@ def remove_duplicate_unity_plugins(assets_dir: Path) -> None:
     print(f"Removed {removed} duplicate Unity/framework DLLs from Assets/Plugins (supplied by UPM/Editor)")
 
 
-def remove_dummy_liltoon_shaders(assets_dir: Path) -> None:
+def process_dummy_shaders(project_root: Path, assets_dir: Path) -> None:
     shader_dir = assets_dir / "Shader"
     if not shader_dir.exists():
         return
-    patterns = (
-        "*lilToon*.shader",
-        "TextMeshPro_*.shader",
-        "Hidden_ProBuilder_*.shader",
-        "Universal Render Pipeline_2D_Sprite-Lit-Default.shader",
-    )
     removed = 0
-    for pattern in patterns:
-        for shader in shader_dir.glob(pattern):
-            content = shader.read_text(encoding="utf-8", errors="replace")
-            if "DummyShaderTextExporter" in content:
-                shader.unlink()
-                meta = shader.with_name(shader.name + ".meta")
-                if meta.exists():
-                    meta.unlink()
-                removed += 1
-    print(f"Removed {removed} dummy UPM shader stubs (replaced by packages)")
+    replaced_skybox = 0
+    dummy_map: dict[str, str] = {}
+
+    for shader in list(shader_dir.rglob("*.shader")):
+        content = shader.read_text(encoding="utf-8", errors="replace")
+        if "DummyShaderTextExporter" not in content:
+            continue
+
+        name_match = SHADER_NAME_RE.search(content)
+        shader_name = name_match.group(1) if name_match else shader.stem
+        meta = shader.with_name(shader.name + ".meta")
+        if meta.exists():
+            guid_match = META_GUID_RE.search(meta.read_text(encoding="utf-8", errors="replace"))
+            if guid_match:
+                dummy_map[guid_match.group(1).lower()] = shader_name
+
+        if shader_name == "OccaSoftware/SuperSimpleSkybox":
+            shader.write_text(SIMPLE_SKYBOX_SHADER, encoding="utf-8")
+            replaced_skybox += 1
+            continue
+
+        if shader_name.startswith(PACKAGE_DUMMY_SHADER_PREFIXES):
+            shader.unlink()
+            if meta.exists():
+                meta.unlink()
+            removed += 1
+
+    map_path = project_root / "CrushDummyShaderMap.json"
+    map_path.write_text(json.dumps(dummy_map, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"Processed {len(dummy_map)} dummy shaders: removed {removed} package stubs, "
+        f"replaced {replaced_skybox} skybox shaders, wrote {map_path.name}"
+    )
 
 
 def merge_manifest(project_root: Path) -> None:
@@ -429,8 +536,11 @@ def main() -> int:
 
     patch_scripts(assets_dir)
     remove_windows_only_native_plugins(assets_dir)
+    export_note = project_root / "CrushPluginScriptMap.json"
+    if not export_note.exists():
+        print("Warning: CrushPluginScriptMap.json not found before removing duplicate Unity DLLs")
     remove_duplicate_unity_plugins(assets_dir)
-    remove_dummy_liltoon_shaders(assets_dir)
+    process_dummy_shaders(project_root, assets_dir)
     enable_unsafe_compilation(project_root, assets_dir)
     merge_manifest(project_root)
     return 0

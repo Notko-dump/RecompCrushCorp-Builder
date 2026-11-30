@@ -1,13 +1,18 @@
 #if UNITY_EDITOR
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace RecompCrushCorp.Editor
 {
     /// <summary>
     /// Applies lightweight texture/audio compression presets, repairs missing/dummy
-    /// shaders, and validates materials, characters, and environment assets inside Unity Editor.
+    /// shaders (including foliage alpha-clip, transparency, and skybox fallbacks),
+    /// and validates materials, characters, and environment assets inside Unity Editor.
     /// </summary>
     public static class CrushUnityOptimizer
     {
@@ -17,6 +22,15 @@ namespace RecompCrushCorp.Editor
         private const double StreamingAudioThresholdSeconds = 5.0;
         private const string ErrorShaderName = "Hidden/InternalErrorShader";
         private const string DummyShaderPrefix = "Hidden/";
+        private const string SkyboxShaderName = "OccaSoftware/SuperSimpleSkybox";
+
+        private static readonly Regex JsonMapEntryRegex = new Regex(
+            "\"([0-9a-fA-F]{32})\"\\s*:\\s*\"([^\"]+)\"",
+            RegexOptions.Compiled);
+
+        private static readonly Regex MaterialShaderGuidRegex = new Regex(
+            @"m_Shader:\s*\{fileID:\s*-?\d+,\s*guid:\s*([0-9a-fA-F]{32}),\s*type:\s*\d+\}",
+            RegexOptions.Compiled);
 
         public sealed class ValidationSummary
         {
@@ -65,9 +79,13 @@ namespace RecompCrushCorp.Editor
         public static ValidationSummary ValidateProjectAssets()
         {
             Shader lilToonShader = Shader.Find("lilToon");
+            Shader lilToonCutoutShader = Shader.Find("Hidden/lilToonCutout") ?? lilToonShader;
+            Shader lilToonTransparentShader = Shader.Find("Hidden/lilToonTransparent") ?? lilToonShader;
             Shader urpLitShader = Shader.Find("Universal Render Pipeline/Lit");
             Shader urpUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
             Shader tmpSdfShader = Shader.Find("TextMeshPro/Distance Field");
+
+            Dictionary<string, string> dummyShaderMap = LoadDummyShaderMap();
 
             string[] materialGuids = AssetDatabase.FindAssets("t:Material");
             int repairedMaterials = 0;
@@ -86,15 +104,29 @@ namespace RecompCrushCorp.Editor
                     continue;
                 }
 
+                string origShaderName = ResolveOriginalShaderName(path, mat, dummyShaderMap);
+                bool isRetainedCustomDummy = !string.IsNullOrEmpty(origShaderName) &&
+                                             !string.Equals(origShaderName, SkyboxShaderName, StringComparison.OrdinalIgnoreCase) &&
+                                             mat.shader != null &&
+                                             string.Equals(mat.shader.name, origShaderName, StringComparison.Ordinal);
+
                 bool needsRepair = mat.shader == null ||
-                                   string.Equals(mat.shader.name, ErrorShaderName, StringComparison.Ordinal);
+                                   string.Equals(mat.shader.name, ErrorShaderName, StringComparison.Ordinal) ||
+                                   isRetainedCustomDummy;
 
                 if (needsRepair)
                 {
-                    Shader fallback = ChooseFallbackShader(mat, lilToonShader, urpLitShader, urpUnlitShader, tmpSdfShader);
-                    if (fallback != null)
+                    if (RepairMaterial(
+                        mat,
+                        path,
+                        origShaderName,
+                        lilToonShader,
+                        lilToonCutoutShader,
+                        lilToonTransparentShader,
+                        urpLitShader,
+                        urpUnlitShader,
+                        tmpSdfShader))
                     {
-                        mat.shader = fallback;
                         EditorUtility.SetDirty(mat);
                         repairedMaterials++;
                     }
@@ -107,7 +139,8 @@ namespace RecompCrushCorp.Editor
                 }
                 else if (mat.shader.name.StartsWith(DummyShaderPrefix, StringComparison.Ordinal) &&
                          mat.shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) < 0 &&
-                         mat.shader.name.IndexOf("VFX", StringComparison.OrdinalIgnoreCase) < 0)
+                         mat.shader.name.IndexOf("VFX", StringComparison.OrdinalIgnoreCase) < 0 &&
+                         mat.shader.name.IndexOf("TerrainEngine", StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     dummyShaders++;
                     Debug.LogWarning("[RecompCrushCorp] Hidden/dummy shader '" + mat.shader.name + "' on " + path);
@@ -119,6 +152,8 @@ namespace RecompCrushCorp.Editor
                     EditorUtility.UnloadUnusedAssetsImmediate(true);
                 }
             }
+
+            EnsureAlwaysIncludedShaders();
 
             if (repairedMaterials > 0)
             {
@@ -149,24 +184,279 @@ namespace RecompCrushCorp.Editor
             return summary;
         }
 
-        private static Shader ChooseFallbackShader(
+        private static Dictionary<string, string> LoadDummyShaderMap()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            string mapPath = Path.Combine(projectRoot, "CrushDummyShaderMap.json");
+            if (!File.Exists(mapPath))
+            {
+                return map;
+            }
+
+            string json = File.ReadAllText(mapPath);
+            foreach (Match m in JsonMapEntryRegex.Matches(json))
+            {
+                map[m.Groups[1].Value.ToLowerInvariant()] = m.Groups[2].Value;
+            }
+            return map;
+        }
+
+        private static string ResolveOriginalShaderName(
+            string assetPath,
             Material mat,
+            Dictionary<string, string> dummyShaderMap)
+        {
+            if (dummyShaderMap.Count > 0 && !string.IsNullOrEmpty(assetPath) && assetPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                string fullPath = Path.Combine(Directory.GetParent(Application.dataPath).FullName, assetPath);
+                if (File.Exists(fullPath))
+                {
+                    string text = File.ReadAllText(fullPath);
+                    Match m = MaterialShaderGuidRegex.Match(text);
+                    if (m.Success && dummyShaderMap.TryGetValue(m.Groups[1].Value.ToLowerInvariant(), out string mapped))
+                    {
+                        return mapped;
+                    }
+                }
+            }
+
+            return mat.shader != null ? mat.shader.name : string.Empty;
+        }
+
+        private static bool RepairMaterial(
+            Material mat,
+            string path,
+            string origShaderName,
             Shader lilToonShader,
+            Shader lilToonCutoutShader,
+            Shader lilToonTransparentShader,
             Shader urpLitShader,
             Shader urpUnlitShader,
             Shader tmpSdfShader)
         {
+            Texture mainTex = ReadFirstTexture(mat, "_BaseMap", "_MainTex");
+            Vector2 texScale = mat.HasProperty("_BaseMap") ? mat.GetTextureScale("_BaseMap")
+                : (mat.HasProperty("_MainTex") ? mat.GetTextureScale("_MainTex") : Vector2.one);
+            Vector2 texOffset = mat.HasProperty("_BaseMap") ? mat.GetTextureOffset("_BaseMap")
+                : (mat.HasProperty("_MainTex") ? mat.GetTextureOffset("_MainTex") : Vector2.zero);
+            Color baseColor = mat.HasProperty("_BaseColor") ? mat.GetColor("_BaseColor")
+                : (mat.HasProperty("_Color") ? mat.GetColor("_Color") : Color.white);
+            Texture bumpMap = ReadFirstTexture(mat, "_BumpMap");
+            Texture emissionMap = ReadFirstTexture(mat, "_EmissionMap");
+            Color emissionColor = mat.HasProperty("_EmissionColor") ? mat.GetColor("_EmissionColor") : Color.black;
+            float cutoff = mat.HasProperty("_Cutoff") ? mat.GetFloat("_Cutoff") : 0f;
+            bool hasCutoffProp = mat.HasProperty("_Cutoff");
+            int oldQueue = mat.renderQueue;
+
+            bool isCutout = IsCutoutMaterial(path, mat.name, origShaderName, hasCutoffProp, cutoff, oldQueue);
+            bool isTransparent = !isCutout && IsTransparentMaterial(path, mat.name, origShaderName, oldQueue);
+
+            Shader fallback = ChooseFallbackShader(
+                mat,
+                origShaderName,
+                isCutout,
+                isTransparent,
+                lilToonShader,
+                lilToonCutoutShader,
+                lilToonTransparentShader,
+                urpLitShader,
+                urpUnlitShader,
+                tmpSdfShader);
+
+            if (fallback == null)
+            {
+                return false;
+            }
+
+            mat.shader = fallback;
+
+            if (mainTex != null && mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") == null)
+            {
+                mat.SetTexture("_BaseMap", mainTex);
+                mat.SetTextureScale("_BaseMap", texScale);
+                mat.SetTextureOffset("_BaseMap", texOffset);
+            }
+            if (mat.HasProperty("_BaseColor") && mat.GetColor("_BaseColor") == Color.white && baseColor != Color.white)
+            {
+                mat.SetColor("_BaseColor", baseColor);
+            }
+            if (bumpMap != null && mat.HasProperty("_BumpMap") && mat.GetTexture("_BumpMap") == null)
+            {
+                mat.SetTexture("_BumpMap", bumpMap);
+                mat.EnableKeyword("_NORMALMAP");
+            }
+            if (emissionMap != null && mat.HasProperty("_EmissionMap") && mat.GetTexture("_EmissionMap") == null)
+            {
+                mat.SetTexture("_EmissionMap", emissionMap);
+                if (mat.HasProperty("_EmissionColor"))
+                {
+                    mat.SetColor("_EmissionColor", emissionColor);
+                }
+                mat.EnableKeyword("_EMISSION");
+            }
+
+            if (isCutout && fallback == urpLitShader || isCutout && fallback == urpUnlitShader)
+            {
+                if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 0f);
+                if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
+                if (mat.HasProperty("_Cutoff")) mat.SetFloat("_Cutoff", cutoff > 0.01f ? cutoff : 0.4f);
+                if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+                mat.EnableKeyword("_ALPHATEST_ON");
+                mat.SetOverrideTag("RenderType", "TransparentCutout");
+                mat.renderQueue = (int)RenderQueue.AlphaTest;
+            }
+            else if (isTransparent && (fallback == urpLitShader || fallback == urpUnlitShader))
+            {
+                if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+                if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+                if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+                mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.SetOverrideTag("RenderType", "Transparent");
+                mat.renderQueue = (int)RenderQueue.Transparent;
+            }
+
+            return true;
+        }
+
+        private static Texture ReadFirstTexture(Material mat, params string[] names)
+        {
+            foreach (string prop in names)
+            {
+                if (mat.HasProperty(prop))
+                {
+                    Texture t = mat.GetTexture(prop);
+                    if (t != null)
+                    {
+                        return t;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static bool IsCutoutMaterial(
+            string path,
+            string matName,
+            string origShaderName,
+            bool hasCutoffProp,
+            float cutoff,
+            int renderQueue)
+        {
+            if (hasCutoffProp && cutoff > 0.01f)
+            {
+                return true;
+            }
+            if (renderQueue >= 2400 && renderQueue <= 2600)
+            {
+                return true;
+            }
+            string combined = (origShaderName ?? "") + " " + (matName ?? "") + " " + (path ?? "");
+            return ContainsAnyIgnoreCase(
+                combined,
+                "Cutout",
+                "AlphaTest",
+                "BillboardWaving",
+                "WavingDoublePass",
+                "BillboardTree",
+                "Foliage",
+                "Leaf",
+                "Leaves",
+                "Grass",
+                "Bush",
+                "Shrub",
+                "Branch",
+                "Tree");
+        }
+
+        private static bool IsTransparentMaterial(
+            string path,
+            string matName,
+            string origShaderName,
+            int renderQueue)
+        {
+            if (renderQueue >= 2900)
+            {
+                return true;
+            }
+            string combined = (origShaderName ?? "") + " " + (matName ?? "") + " " + (path ?? "");
+            return ContainsAnyIgnoreCase(
+                combined,
+                "Transparent",
+                "AlphaScroll",
+                "Water",
+                "Glass",
+                "Fresnel",
+                "ForceField",
+                "Particles/",
+                "Fade",
+                "NewDissolve");
+        }
+
+        private static bool ContainsAnyIgnoreCase(string haystack, params string[] needles)
+        {
+            foreach (string n in needles)
+            {
+                if (haystack.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static Shader ChooseFallbackShader(
+            Material mat,
+            string origShaderName,
+            bool isCutout,
+            bool isTransparent,
+            Shader lilToonShader,
+            Shader lilToonCutoutShader,
+            Shader lilToonTransparentShader,
+            Shader urpLitShader,
+            Shader urpUnlitShader,
+            Shader tmpSdfShader)
+        {
+            if (!string.IsNullOrEmpty(origShaderName))
+            {
+                Shader direct = Shader.Find(origShaderName) ?? Shader.Find("Hidden/" + origShaderName);
+                if (direct != null &&
+                    !origShaderName.StartsWith("Shader Graphs/", StringComparison.OrdinalIgnoreCase))
+                {
+                    return direct;
+                }
+
+                if (origShaderName.IndexOf("TMP_SDF", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    origShaderName.IndexOf("TextMeshPro", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (tmpSdfShader != null)
+                    {
+                        return tmpSdfShader;
+                    }
+                }
+            }
+
             if (mat.HasProperty("_lilToonVersion") || mat.HasProperty("_ShadowBorder"))
             {
-                if (lilToonShader != null)
-                {
-                    return lilToonShader;
-                }
+                if (isCutout && lilToonCutoutShader != null) return lilToonCutoutShader;
+                if (isTransparent && lilToonTransparentShader != null) return lilToonTransparentShader;
+                if (lilToonShader != null) return lilToonShader;
             }
 
             if (mat.HasProperty("_FaceColor") && mat.HasProperty("_OutlineWidth") && tmpSdfShader != null)
             {
                 return tmpSdfShader;
+            }
+
+            if (!string.IsNullOrEmpty(origShaderName) &&
+                ContainsAnyIgnoreCase(origShaderName, "Unlit", "AlphaScroll", "Particles/Unlit", "ForceField"))
+            {
+                if (urpUnlitShader != null)
+                {
+                    return urpUnlitShader;
+                }
             }
 
             if (urpLitShader != null)
@@ -175,6 +465,71 @@ namespace RecompCrushCorp.Editor
             }
 
             return urpUnlitShader;
+        }
+
+        private static void EnsureAlwaysIncludedShaders()
+        {
+            string[] requiredShaderNames = new[]
+            {
+                "Hidden/VideoDecode",
+                "Hidden/VideoComposite",
+                "Universal Render Pipeline/Lit",
+                "Universal Render Pipeline/Simple Lit",
+                "Universal Render Pipeline/Unlit",
+                "Universal Render Pipeline/Particles/Unlit",
+                "Hidden/TerrainEngine/Details/UniversalPipeline/BillboardWavingDoublePass",
+                "Hidden/TerrainEngine/Details/UniversalPipeline/WavingDoublePass",
+                "Hidden/TerrainEngine/Details/UniversalPipeline/Vertexlit",
+                "Sprites/Default",
+                "UI/Default",
+                "Skybox/Procedural",
+                SkyboxShaderName,
+                "TextMeshPro/Distance Field"
+            };
+
+            GraphicsSettings settings = GraphicsSettings.GetGraphicsSettings();
+            if (settings == null)
+            {
+                return;
+            }
+
+            var serialized = new SerializedObject(settings);
+            SerializedProperty prop = serialized.FindProperty("m_AlwaysIncludedShaders");
+            if (prop == null)
+            {
+                return;
+            }
+
+            var existing = new HashSet<Shader>();
+            for (int i = 0; i < prop.arraySize; i++)
+            {
+                Shader s = prop.GetArrayElementAtIndex(i).objectReferenceValue as Shader;
+                if (s != null)
+                {
+                    existing.Add(s);
+                }
+            }
+
+            int added = 0;
+            foreach (string shaderName in requiredShaderNames)
+            {
+                Shader found = Shader.Find(shaderName);
+                if (found != null && !existing.Contains(found))
+                {
+                    int idx = prop.arraySize;
+                    prop.InsertArrayElementAtIndex(idx);
+                    prop.GetArrayElementAtIndex(idx).objectReferenceValue = found;
+                    existing.Add(found);
+                    added++;
+                }
+            }
+
+            if (added > 0)
+            {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssets();
+                Debug.Log("[RecompCrushCorp] Added " + added + " shaders to GraphicsSettings m_AlwaysIncludedShaders.");
+            }
         }
 
         private static void OptimizeTextures()

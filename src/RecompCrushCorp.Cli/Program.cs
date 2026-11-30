@@ -59,6 +59,7 @@ public static class CliRunner
                 "audit-build" => HandleAuditBuild(rest, asJson, strict, stdout, stderr),
                 "audit-source" => HandleAuditSource(rest, asJson, strict, stdout, stderr),
                 "audit-unity-export" => HandleAuditUnityExport(rest, asJson, strict, stdout, stderr),
+                "export-plugin-script-map" => HandleExportPluginScriptMap(rest, asJson, stdout, stderr),
                 "native-info" => HandleNativeInfo(asJson, strict, stdout, stderr),
                 "fracture-demo" => HandleFractureDemo(asJson, stdout, stderr),
                 _ => UnknownCommand(command, stderr)
@@ -218,6 +219,33 @@ public static class CliRunner
         return strict && !isHealthy ? ExitAuditFailed : ExitSuccess;
     }
 
+    private static int HandleExportPluginScriptMap(string[] args, bool asJson, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length is < 1 or > 2)
+        {
+            stderr.WriteLine("Usage: export-plugin-script-map [--json] <unity-project-dir> [output-json]");
+            return ExitUsageError;
+        }
+
+        string? outPath = args.Length == 2 ? args[1] : null;
+        PluginScriptMapReport report = PluginScriptMapper.ExportMap(args[0], outPath);
+        if (asJson)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                report.DllCount,
+                report.TypeCount,
+                report.OutputPath
+            }, JsonOptions));
+        }
+        else
+        {
+            stdout.WriteLine($"Exported {report.TypeCount} plugin type mappings from {report.DllCount} DLLs to {report.OutputPath}");
+        }
+
+        return ExitSuccess;
+    }
+
     private static int HandleNativeInfo(bool asJson, bool strict, TextWriter stdout, TextWriter stderr)
     {
         bool loaded = NativeBridge.TryGetAbiVersion(out uint abiVersion, out string? error);
@@ -313,6 +341,7 @@ public static class CliRunner
         writer.WriteLine("  audit-build [--json] [--strict] <dir>         Audit a shipped Unity build directory");
         writer.WriteLine("  audit-source [--json] [--strict] <dir>        Audit decompiled C# source for portability");
         writer.WriteLine("  audit-unity-export [--json] [--strict] <dir>  Audit an AssetRipper-exported Unity project");
+        writer.WriteLine("  export-plugin-script-map [--json] <dir> [out] Export Assets/Plugins DLL guid:fileID map");
         writer.WriteLine("  native-info [--json] [--strict]               Inspect loaded Rust crush_native FFI status");
         writer.WriteLine("  fracture-demo [--json]                   Run a headless Rust planar slice on a unit cube");
     }

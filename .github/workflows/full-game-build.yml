@@ -20,7 +20,7 @@ on:
 jobs:
   build-full-game:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
@@ -145,6 +145,11 @@ jobs:
         with:
           targets: ${{ inputs.target_platform == 'Android' && 'aarch64-linux-android' || 'x86_64-unknown-linux-gnu' }}
 
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Compile crush_native and patch Unity project
         run: |
           if [ "${{ inputs.target_platform }}" = "Android" ]; then
@@ -159,12 +164,8 @@ jobs:
           mkdir -p unity-project/Assets/Scripts/Native unity-bridge/Editor unity-project/Assets/Editor
           cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/
           cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
+          dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- export-plugin-script-map unity-project
           python3 scripts/prepare_unity_project.py unity-project
-
-      - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
 
       - name: Audit exported Unity project with RecompCrushCorp.Cli
         run: |

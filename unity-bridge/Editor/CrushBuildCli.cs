@@ -18,6 +18,7 @@ namespace RecompCrushCorp.Editor
 
         public static void ValidateProject()
         {
+            CrushScriptRemapper.RemapPluginScripts();
             CrushUnityOptimizer.ValidationSummary summary = CrushUnityOptimizer.ValidateProjectAssets();
             if (summary.SceneCount == 0)
             {
@@ -32,6 +33,7 @@ namespace RecompCrushCorp.Editor
 
         public static void BuildLinux64()
         {
+            CrushScriptRemapper.RemapPluginScripts();
             CrushUnityOptimizer.ApplyLightweightOptimization();
             ValidateProject();
             RunBuild(BuildTarget.StandaloneLinux64, DefaultLinuxOutput);
@@ -39,6 +41,7 @@ namespace RecompCrushCorp.Editor
 
         public static void BuildAndroid()
         {
+            CrushScriptRemapper.RemapPluginScripts();
             PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
             CrushUnityOptimizer.ApplyLightweightOptimization();
