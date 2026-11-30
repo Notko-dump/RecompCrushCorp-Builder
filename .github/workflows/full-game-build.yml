@@ -47,8 +47,13 @@ jobs:
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon -p 10 /swapfile
-          sudo sysctl -w vm.swappiness=5 >/dev/null || true
-          sudo sysctl -w vm.vfs_cache_pressure=200 >/dev/null || true
+          sudo sysctl -w vm.swappiness=60 >/dev/null || true
+          sudo sysctl -w vm.vfs_cache_pressure=100 >/dev/null || true
+          for proc in Runner.Listener Runner.Worker dockerd containerd; do
+            for pid in $(pgrep -f "$proc" || true); do
+              echo -900 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null 2>&1 || true
+            done
+          done
           free -h
           df -h /
 
@@ -178,6 +183,13 @@ jobs:
           restore-keys: |
             unity-library-v2-${{ inputs.target_platform }}-
             unity-library-${{ inputs.target_platform }}-
+
+      - name: Protect GitHub runner memory before Unity Docker build
+        run: |
+          sync
+          echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null || true
+          sudo setsid bash -c 'while true; do for f in /sys/fs/cgroup/system.slice/docker-*.scope/memory.high /sys/fs/cgroup/docker/*/memory.high; do [ -w "$f" ] && echo 12000000000 > "$f" 2>/dev/null || true; done; sleep 10; done' >/dev/null 2>&1 </dev/null &
+          free -h
 
       - name: Build Unity Player (${{ inputs.target_platform }})
         uses: game-ci/unity-builder@v4
