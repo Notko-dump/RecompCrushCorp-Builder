@@ -87,7 +87,7 @@ namespace RecompCrushCorp.Editor
 
             Dictionary<string, string> dummyShaderMap = LoadDummyShaderMap();
 
-            string[] materialGuids = AssetDatabase.FindAssets("t:Material");
+            string[] materialGuids = AssetDatabase.FindAssets("t:Material", new[] { "Assets" });
             int repairedMaterials = 0;
             int brokenMaterials = 0;
             int dummyShaders = 0;
@@ -419,10 +419,13 @@ namespace RecompCrushCorp.Editor
             Shader urpUnlitShader,
             Shader tmpSdfShader)
         {
-            if (!string.IsNullOrEmpty(origShaderName))
+            if (!string.IsNullOrEmpty(origShaderName) &&
+                !string.Equals(origShaderName, ErrorShaderName, StringComparison.Ordinal))
             {
                 Shader direct = Shader.Find(origShaderName) ?? Shader.Find("Hidden/" + origShaderName);
                 if (direct != null &&
+                    !string.Equals(direct.name, ErrorShaderName, StringComparison.Ordinal) &&
+                    direct.isSupported &&
                     !origShaderName.StartsWith("Shader Graphs/", StringComparison.OrdinalIgnoreCase))
                 {
                     return direct;
@@ -435,6 +438,15 @@ namespace RecompCrushCorp.Editor
                     {
                         return tmpSdfShader;
                     }
+                }
+            }
+
+            if (mat.name.IndexOf("Sprite", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Shader spriteShader = Shader.Find("Sprites/Default");
+                if (spriteShader != null && !string.Equals(spriteShader.name, ErrorShaderName, StringComparison.Ordinal))
+                {
+                    return spriteShader;
                 }
             }
 
