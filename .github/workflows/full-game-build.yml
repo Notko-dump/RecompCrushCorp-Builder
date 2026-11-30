@@ -20,6 +20,7 @@ on:
 jobs:
   build-full-game:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -33,9 +34,9 @@ jobs:
           large-packages: true
           docker-images: true
 
-      - name: Configure temporary 12G swap for AssetRipper
+      - name: Configure temporary 8G swap for AssetRipper
         run: |
-          sudo fallocate -l 12G /swapfile
+          sudo fallocate -l 8G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
@@ -59,6 +60,9 @@ jobs:
           ls -la /tmp/game_build
 
       - name: Download AssetRipper 2.0.0 and export Unity project
+        env:
+          DOTNET_GCServer: "0"
+          DOTNET_GCHeapHardLimit: "0x280000000"
         run: |
           mkdir -p /tmp/assetripper /tmp/unity-export
           curl -fL -o /tmp/assetripper.tar.xz "https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz"
@@ -72,10 +76,11 @@ jobs:
             sleep 0.5
           done
           curl -fsS -o /dev/null \
+            -d "IgnoreStreamingAssets=true" \
             -d "BundledAssetsExportMode=DirectExport" \
             -d "ScriptContentLevel=Level2" \
             -d "AudioExportFormat=Default" \
-            -d "ImageExportFormat=Png" \
+            -d "ImageExportFormat=Tga" \
             -d "LightmapTextureExportFormat=Image" \
             -d "SpriteExportMode=Yaml" \
             -d "ShaderExportMode=Dummy" \
@@ -86,7 +91,18 @@ jobs:
           SRC_DIR=$(find /tmp/game_build -maxdepth 2 -type d -name "*_Data" -printf "%h\n" | head -n 1)
           echo "Detected game root: $SRC_DIR"
           curl -fsS -o /dev/null --data-urlencode "Path=$SRC_DIR" http://127.0.0.1:54322/LoadFolder
-          curl -fsS -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject
+          curl -fsS -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject &
+          CURL_PID=$!
+          while kill -0 "$CURL_PID" 2>/dev/null; do
+            if ! kill -0 "$RIP_PID" 2>/dev/null; then
+              echo "AssetRipper process died unexpectedly!"
+              tail -n 30 /tmp/assetripper.log || true
+              exit 1
+            fi
+            tail -n 2 /tmp/assetripper.log 2>/dev/null || true
+            sleep 15
+          done
+          wait "$CURL_PID"
           kill "$RIP_PID" || true
           wait "$RIP_PID" || true
           rm -rf /tmp/game_build /tmp/assetripper
@@ -111,7 +127,7 @@ jobs:
             mkdir -p unity-project/Assets/Plugins/x86_64
             cp native/crush_native/target/release/libcrush_native.so unity-project/Assets/Plugins/x86_64/
           fi
-          mkdir -p unity-project/Assets/Scripts/Native unity-project/Assets/Editor
+          mkdir -p unity-project/Assets/Scripts/Native unity-bridge/Editor unity-project/Assets/Editor
           cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/
           cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
           python3 scripts/prepare_unity_project.py unity-project
