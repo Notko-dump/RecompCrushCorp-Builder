@@ -485,10 +485,6 @@ namespace RecompCrushCorp.Editor
             {
                 "Hidden/VideoDecode",
                 "Hidden/VideoComposite",
-                "Universal Render Pipeline/Lit",
-                "Universal Render Pipeline/Simple Lit",
-                "Universal Render Pipeline/Unlit",
-                "Universal Render Pipeline/Particles/Unlit",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/BillboardWavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/WavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/Vertexlit",
