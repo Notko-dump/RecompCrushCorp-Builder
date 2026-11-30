@@ -1,0 +1,178 @@
+name: Native Self-Hosted Unity Build (Linux & Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_platform:
+        description: "Unity build target"
+        required: true
+        default: "StandaloneLinux64"
+        type: choice
+        options:
+          - StandaloneLinux64
+          - Android
+      skip_player_build:
+        description: "Only run project prep + audit + validation"
+        required: true
+        default: false
+        type: boolean
+      unity_path:
+        description: "Path to native Unity Editor binary"
+        required: false
+        default: "/opt/unity/Editor/Unity"
+        type: string
+
+jobs:
+  build-native:
+    runs-on: self-hosted
+    timeout-minutes: 90
+    env:
+      DOTNET_ROOT: /opt/dotnet
+      PATH: /opt/dotnet:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore raw AssetRipper export cache
+        id: unity-export-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: unity-project
+          key: unity-export-alpha-v021e-level2-hybrid-v1
+
+      - name: Download and extract shipped game archive
+        if: steps.unity-export-cache.outputs.cache-hit != 'true'
+        env:
+          GAME_ARCHIVE_URL: ${{ secrets.GAME_ARCHIVE_URL }}
+        run: |
+          test -n "$GAME_ARCHIVE_URL"
+          mkdir -p /tmp/game_dl /tmp/game_build
+          UUID=$(curl -sL "$GAME_ARCHIVE_URL" | grep -oP 'name="uuid" value="\K[^"]+' | head -n 1 || true)
+          DL_URL="$GAME_ARCHIVE_URL"
+          if [ -n "$UUID" ]; then
+            DL_URL="${GAME_ARCHIVE_URL}&confirm=t&uuid=${UUID}"
+          fi
+          curl -fL --retry 10 --retry-delay 2 -o /tmp/game_dl/game.7z "$DL_URL"
+          7z x -y -o/tmp/game_build /tmp/game_dl/game.7z >/dev/null
+          rm -rf /tmp/game_dl
+
+      - name: Export Unity project with AssetRipper 2.0.0
+        if: steps.unity-export-cache.outputs.cache-hit != 'true'
+        run: |
+          test -x /opt/assetripper/AssetRipper.GUI.Free
+          mkdir -p /tmp/unity-export
+          /opt/assetripper/AssetRipper.GUI.Free --headless --port 54322 --log-path /tmp/assetripper.log >/tmp/assetripper.stdout 2>&1 &
+          RIP_PID=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:54322/ >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS -o /dev/null \
+            -d "IgnoreStreamingAssets=true" \
+            -d "BundledAssetsExportMode=DirectExport" \
+            -d "ScriptContentLevel=Level2" \
+            -d "AudioExportFormat=Default" \
+            -d "ImageExportFormat=Png" \
+            -d "LightmapTextureExportFormat=Image" \
+            -d "SpriteExportMode=Yaml" \
+            -d "ShaderExportMode=Dummy" \
+            -d "TextExportMode=Parse" \
+            -d "ScriptLanguageVersion=AutoSafe" \
+            -d "ScriptExportMode=Hybrid" \
+            http://127.0.0.1:54322/Settings/Update
+          SRC_DIR=$(find /tmp/game_build -maxdepth 2 -type d -name "*_Data" -printf "%h\n" | head -n 1)
+          curl -fsS --max-time 600 -o /dev/null --data-urlencode "Path=$SRC_DIR" http://127.0.0.1:54322/LoadFolder
+          curl -fsS --max-time 5400 -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject
+          kill "$RIP_PID" || true
+          wait "$RIP_PID" || true
+          rm -rf /tmp/game_build
+          rm -rf unity-project
+          mv /tmp/unity-export/ExportedProject unity-project
+
+      - name: Compile crush_native and patch Unity project
+        run: |
+          if [ "${{ inputs.target_platform }}" = "Android" ]; then
+            rustup target add aarch64-linux-android
+            if ! command -v cargo-ndk >/dev/null 2>&1; then
+              cargo install cargo-ndk --locked
+            fi
+            ANDROID_NDK_HOME=$(dirname "$(find /opt/unity/Editor/Data/PlaybackEngines/AndroidPlayer/NDK -maxdepth 2 -name 'source.properties' | head -n 1)")
+            export ANDROID_NDK_HOME
+            mkdir -p unity-project/Assets/Plugins/Android
+            (cd native/crush_native && cargo ndk -t arm64-v8a -o ../../unity-project/Assets/Plugins/Android build --release)
+          else
+            cargo build --release --manifest-path native/crush_native/Cargo.toml
+            mkdir -p unity-project/Assets/Plugins/x86_64
+            cp native/crush_native/target/release/libcrush_native.so unity-project/Assets/Plugins/x86_64/
+          fi
+          mkdir -p unity-project/Assets/Scripts/Native unity-bridge/Editor unity-project/Assets/Editor
+          cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/
+          cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
+          python3 scripts/prepare_unity_project.py unity-project
+
+      - name: Audit exported Unity project with RecompCrushCorp.Cli
+        run: |
+          dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- audit-unity-export unity-project --json
+
+      - name: Restore Unity Library cache
+        id: library-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: unity-project/Library
+          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
+          restore-keys: |
+            unity-library-${{ inputs.target_platform }}-
+
+      - name: Build Unity Player natively (${{ inputs.target_platform }})
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          UNITY_BIN="${{ inputs.unity_path }}"
+          test -x "$UNITY_BIN"
+          mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
+          if [ -n "$UNITY_LICENSE" ]; then
+            printf '%s\n' "$UNITY_LICENSE" > "$HOME/.local/share/unity3d/Unity/Unity_lic.ulf"
+          fi
+          METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64"
+          TARGET="Linux64"
+          if [ "${{ inputs.target_platform }}" = "Android" ]; then
+            METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid"
+            TARGET="Android"
+          fi
+          if [ "${{ inputs.skip_player_build }}" = "true" ]; then
+            METHOD="RecompCrushCorp.Editor.CrushBuildCli.ValidateProject"
+          fi
+          "$UNITY_BIN" \
+            -batchmode \
+            -nographics \
+            -quit \
+            -projectPath "$PWD/unity-project" \
+            -buildTarget "$TARGET" \
+            -executeMethod "$METHOD" \
+            -logFile -
+
+      - name: Save Unity Library cache
+        if: ${{ always() && steps.library-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: unity-project/Library
+          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
+
+      - name: Normalize Unity build output path
+        if: ${{ !inputs.skip_player_build }}
+        run: |
+          if [ ! -d "builds/${{ inputs.target_platform }}" ] && [ -d "unity-project/builds/${{ inputs.target_platform }}" ]; then
+            mkdir -p builds
+            mv "unity-project/builds/${{ inputs.target_platform }}" "builds/${{ inputs.target_platform }}"
+          fi
+          find builds -maxdepth 3 || true
+
+      - name: Upload built game artifact
+        if: ${{ !inputs.skip_player_build }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrushCorpRecomp-${{ inputs.target_platform }}
+          path: builds/${{ inputs.target_platform }}
+          if-no-files-found: error
