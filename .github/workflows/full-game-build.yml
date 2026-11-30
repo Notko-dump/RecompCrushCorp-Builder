@@ -174,6 +174,14 @@ jobs:
         run: |
           dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- audit-unity-export unity-project --json
 
+      - name: Stage Unity license file for container
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        run: |
+          test -n "$UNITY_LICENSE"
+          mkdir -p "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity"
+          printf '%s\n' "$UNITY_LICENSE" | tr -d '\r' > "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity/Unity_lic.ulf"
+
       - name: Build Unity Player (${{ inputs.target_platform }})
         uses: game-ci/unity-builder@v4
         env:
@@ -184,6 +192,7 @@ jobs:
           buildMethod: ${{ inputs.skip_player_build && 'RecompCrushCorp.Editor.CrushBuildCli.ValidateProject' || (inputs.target_platform == 'Android' && 'RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid' || 'RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64') }}
           buildName: CrushCorpRecomp
           buildsPath: builds
+          skipActivation: true
 
       - name: Normalize Unity build output path
         if: ${{ !inputs.skip_player_build }}
