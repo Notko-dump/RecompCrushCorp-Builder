@@ -28,7 +28,9 @@ jobs:
     timeout-minutes: 90
     env:
       DOTNET_ROOT: /opt/dotnet
-      PATH: /opt/dotnet:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      CARGO_HOME: /home/marimo/.cargo
+      RUSTUP_HOME: /home/marimo/.rustup
+      PATH: /opt/dotnet:/home/marimo/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - uses: actions/checkout@v4
 
