@@ -154,8 +154,8 @@ jobs:
           pulseaudio --daemonize=yes --exit-idle-time=-1 --disable-shm=yes || true
           pactl load-module module-null-sink sink_name=dummy >/dev/null 2>&1 || true
 
-          rm -rf "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject
-          mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject/Assets /usr/share/unity3d/config /var/lib/dbus
+          rm -rf /usr/share/unity3d/Unity /home/marimo/.local/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" "$HOME/.config/unity3d" /tmp/BlankProject
+          mkdir -p /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d" /tmp/BlankProject/Assets /usr/share/unity3d/config /var/lib/dbus
           cat <<'EOF' > /usr/share/unity3d/config/services-config.json
           {
             "licensingServiceBaseUrl": "",
@@ -190,7 +190,10 @@ jobs:
             -password "$UNITY_PASSWORD" \
             -projectPath /tmp/BlankProject \
             -logFile -; then
-            echo "Unity activation with ALSA/PulseAudio failed; retrying with -noaudio"
+            echo "Unity activation with ALSA/PulseAudio failed; cleaning stale license and retrying with -noaudio"
+            "$UNITY_BIN" -quit -batchmode -nographics -noaudio -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -logFile /dev/null || true
+            rm -rf /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
+            mkdir -p /usr/share/unity3d/Unity "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
             UNITY_AUDIO_FLAG="-noaudio"
             "$UNITY_BIN" \
               -batchmode \
