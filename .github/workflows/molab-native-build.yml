@@ -132,9 +132,19 @@ jobs:
         run: |
           UNITY_BIN="${{ inputs.unity_path }}"
           test -x "$UNITY_BIN"
+          pkill -f LicensingClient || true
           mkdir -p "$HOME/.local/share/unity3d/Unity" "$HOME/.cache/unity3d"
           if [ -n "$UNITY_LICENSE" ]; then
-            printf '%s\n' "$UNITY_LICENSE" > "$HOME/.local/share/unity3d/Unity/Unity_lic.ulf"
+            printf '%s\n' "$UNITY_LICENSE" > /tmp/Unity_lic.ulf
+            cp /tmp/Unity_lic.ulf "$HOME/.local/share/unity3d/Unity/Unity_lic.ulf"
+            "$UNITY_BIN" \
+              -batchmode \
+              -nographics \
+              -quit \
+              -manualLicenseFile /tmp/Unity_lic.ulf \
+              ${UNITY_EMAIL:+-username "$UNITY_EMAIL"} \
+              ${UNITY_PASSWORD:+-password "$UNITY_PASSWORD"} \
+              -logFile - || true
           fi
           METHOD="RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64"
           TARGET="Linux64"
@@ -149,13 +159,16 @@ jobs:
             -batchmode \
             -nographics \
             -quit \
+            ${UNITY_EMAIL:+-username "$UNITY_EMAIL"} \
+            ${UNITY_PASSWORD:+-password "$UNITY_PASSWORD"} \
             -projectPath "$PWD/unity-project" \
             -buildTarget "$TARGET" \
             -executeMethod "$METHOD" \
             -logFile -
+          rm -f /tmp/Unity_lic.ulf
 
       - name: Save Unity Library cache
-        if: ${{ always() && steps.library-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.library-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
