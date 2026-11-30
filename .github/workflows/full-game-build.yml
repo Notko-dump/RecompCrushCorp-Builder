@@ -34,12 +34,19 @@ jobs:
           large-packages: true
           docker-images: true
 
-      - name: Configure temporary 8G swap for AssetRipper
+      - name: Configure zram and temporary 6G swap for AssetRipper
         run: |
-          sudo fallocate -l 8G /swapfile
+          if sudo modprobe zram num_devices=1 2>/dev/null; then
+            echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null || true
+            echo 4G | sudo tee /sys/block/zram0/disksize >/dev/null
+            sudo mkswap /dev/zram0
+            sudo swapon -p 100 /dev/zram0
+          fi
+          sudo fallocate -l 6G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
-          sudo swapon /swapfile
+          sudo swapon -p 10 /swapfile
+          sudo sysctl -w vm.swappiness=10 >/dev/null || true
           free -h
           df -h /
 
@@ -62,14 +69,15 @@ jobs:
       - name: Download AssetRipper 2.0.0 and export Unity project
         env:
           DOTNET_GCServer: "0"
-          DOTNET_GCHeapHardLimit: "0x280000000"
+          DOTNET_GCConserveMemory: "9"
+          DOTNET_GCHeapHardLimit: "0x160000000"
         run: |
           mkdir -p /tmp/assetripper /tmp/unity-export
           curl -fL -o /tmp/assetripper.tar.xz "https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz"
           echo "6f5d4352d36795b944243eb3ec790ec37dbca6d6756e52605bc8616e042d384e  /tmp/assetripper.tar.xz" | sha256sum -c -
           tar -xf /tmp/assetripper.tar.xz -C /tmp/assetripper
           rm -f /tmp/assetripper.tar.xz
-          /tmp/assetripper/AssetRipper.GUI.Free --headless --port 54322 --log-path /tmp/assetripper.log >/dev/null 2>&1 &
+          /tmp/assetripper/AssetRipper.GUI.Free --headless --port 54322 --log-path /tmp/assetripper.log >/tmp/assetripper.stdout 2>&1 &
           RIP_PID=$!
           for _ in $(seq 1 30); do
             if curl -sf http://127.0.0.1:54322/ >/dev/null; then break; fi
@@ -80,7 +88,7 @@ jobs:
             -d "BundledAssetsExportMode=DirectExport" \
             -d "ScriptContentLevel=Level2" \
             -d "AudioExportFormat=Default" \
-            -d "ImageExportFormat=Tga" \
+            -d "ImageExportFormat=Png" \
             -d "LightmapTextureExportFormat=Image" \
             -d "SpriteExportMode=Yaml" \
             -d "ShaderExportMode=Dummy" \
@@ -90,23 +98,29 @@ jobs:
             http://127.0.0.1:54322/Settings/Update
           SRC_DIR=$(find /tmp/game_build -maxdepth 2 -type d -name "*_Data" -printf "%h\n" | head -n 1)
           echo "Detected game root: $SRC_DIR"
-          curl -fsS -o /dev/null --data-urlencode "Path=$SRC_DIR" http://127.0.0.1:54322/LoadFolder
-          curl -fsS -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject &
+          curl -fsS --max-time 300 -o /dev/null --data-urlencode "Path=$SRC_DIR" http://127.0.0.1:54322/LoadFolder
+          echo "LoadFolder completed; starting Export/UnityProject..."
+          curl -fsS --max-time 1200 -o /dev/null --data-urlencode "Path=/tmp/unity-export" http://127.0.0.1:54322/Export/UnityProject &
           CURL_PID=$!
           while kill -0 "$CURL_PID" 2>/dev/null; do
             if ! kill -0 "$RIP_PID" 2>/dev/null; then
               echo "AssetRipper process died unexpectedly!"
-              tail -n 30 /tmp/assetripper.log || true
+              tail -n 40 /tmp/assetripper.stdout /tmp/assetripper.log || true
               exit 1
             fi
-            tail -n 2 /tmp/assetripper.log 2>/dev/null || true
+            RSS_KB=$(ps -o rss= -p "$RIP_PID" 2>/dev/null || echo 0)
+            SWAP_LINE=$(free -m | awk '/Swap:/ {print $3 "/" $2 "MB"}')
+            LAST_LINE=$(tail -n 1 /tmp/assetripper.stdout 2>/dev/null || true)
+            echo "[progress] rss=${RSS_KB}KB swap=${SWAP_LINE} :: ${LAST_LINE}"
             sleep 15
           done
           wait "$CURL_PID"
           kill "$RIP_PID" || true
           wait "$RIP_PID" || true
+          grep -E "\[(Warning|Error)\]" /tmp/assetripper.stdout | tail -n 30 || true
           rm -rf /tmp/game_build /tmp/assetripper
-          sudo swapoff /swapfile
+          sudo swapoff /swapfile || true
+          sudo swapoff /dev/zram0 || true
           sudo rm -f /swapfile
           mv /tmp/unity-export/ExportedProject unity-project
           df -h /
