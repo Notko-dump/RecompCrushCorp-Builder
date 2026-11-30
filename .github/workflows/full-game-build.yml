@@ -174,8 +174,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: unity-project/Library
-          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
+          key: unity-library-v2-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
           restore-keys: |
+            unity-library-v2-${{ inputs.target_platform }}-
             unity-library-${{ inputs.target_platform }}-
 
       - name: Build Unity Player (${{ inputs.target_platform }})
@@ -192,21 +193,23 @@ jobs:
           buildsPath: builds
 
       - name: Save Unity Library cache
-        if: ${{ always() && steps.library-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.library-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: unity-project/Library
-          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
+          key: unity-library-v2-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
 
       - name: Normalize Unity build output path
         if: ${{ !inputs.skip_player_build }}
         run: |
-          if [ ! -d "builds/${{ inputs.target_platform }}" ] && [ -d "unity-project/builds/${{ inputs.target_platform }}" ]; then
-            mkdir -p builds
-            mv "unity-project/builds/${{ inputs.target_platform }}" "builds/${{ inputs.target_platform }}"
+          mkdir -p "builds/${{ inputs.target_platform }}"
+          if [ -d "unity-project/builds/${{ inputs.target_platform }}" ] && [ -n "$(ls -A "unity-project/builds/${{ inputs.target_platform }}")" ]; then
+            shopt -s dotglob nullglob
+            mv unity-project/builds/${{ inputs.target_platform }}/* "builds/${{ inputs.target_platform }}/"
+            shopt -u dotglob nullglob
           fi
-          find builds -maxdepth 3 || true
+          find builds -maxdepth 4 || true
 
       - name: Upload built game artifact
         if: ${{ !inputs.skip_player_build }}
