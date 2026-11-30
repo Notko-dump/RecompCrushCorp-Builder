@@ -174,25 +174,30 @@ jobs:
         run: |
           dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- audit-unity-export unity-project --json
 
-      - name: Stage Unity license file for container
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+      - name: Prepare Unity container home directories
         run: |
-          test -n "$UNITY_LICENSE"
-          mkdir -p "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity"
-          printf '%s\n' "$UNITY_LICENSE" | tr -d '\r' > "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity/Unity_lic.ulf"
+          mkdir -p "${RUNNER_TEMP}/_github_home/.cache/unity3d" "${RUNNER_TEMP}/_github_home/.local/share/unity3d/Unity"
+
+      - name: Restore Unity Library cache
+        uses: actions/cache@v4
+        with:
+          path: unity-project/Library
+          key: unity-library-${{ inputs.target_platform }}-${{ hashFiles('scripts/prepare_unity_project.py', 'unity-bridge/**') }}
+          restore-keys: |
+            unity-library-${{ inputs.target_platform }}-
 
       - name: Build Unity Player (${{ inputs.target_platform }})
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           targetPlatform: ${{ inputs.target_platform }}
           projectPath: unity-project
           buildMethod: ${{ inputs.skip_player_build && 'RecompCrushCorp.Editor.CrushBuildCli.ValidateProject' || (inputs.target_platform == 'Android' && 'RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid' || 'RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64') }}
           buildName: CrushCorpRecomp
           buildsPath: builds
-          skipActivation: true
 
       - name: Normalize Unity build output path
         if: ${{ !inputs.skip_player_build }}
