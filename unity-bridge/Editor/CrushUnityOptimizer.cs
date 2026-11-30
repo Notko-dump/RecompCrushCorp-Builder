@@ -161,82 +161,106 @@ namespace RecompCrushCorp.Editor
 
         private static void OptimizeTextures()
         {
-            string[] textureGuids = AssetDatabase.FindAssets("t:Texture2D");
-            foreach (string guid in textureGuids)
+            string[] textureGuids = AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets" });
+            bool isAndroid = EditorUserBuildSettings.activeBuildTarget == BuildTarget.Android;
+            AssetDatabase.StartAssetEditing();
+            try
             {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                TextureImporter importer = AssetImporter.GetAtPath(path) as TextureImporter;
-                if (importer == null)
+                foreach (string guid in textureGuids)
                 {
-                    continue;
-                }
+                    string path = AssetDatabase.GUIDToAssetPath(guid);
+                    TextureImporter importer = AssetImporter.GetAtPath(path) as TextureImporter;
+                    if (importer == null)
+                    {
+                        continue;
+                    }
 
-                bool changed = false;
-                if (!importer.streamingMipmaps)
-                {
-                    importer.streamingMipmaps = true;
-                    changed = true;
-                }
+                    bool changed = false;
+                    if (!importer.streamingMipmaps)
+                    {
+                        importer.streamingMipmaps = true;
+                        changed = true;
+                    }
 
-                TextureImporterPlatformSettings linuxSettings = importer.GetPlatformTextureSettings("Standalone");
-                if (!linuxSettings.overridden || linuxSettings.maxTextureSize > LinuxMaxTextureSize)
-                {
-                    linuxSettings.name = "Standalone";
-                    linuxSettings.overridden = true;
-                    linuxSettings.maxTextureSize = LinuxMaxTextureSize;
-                    linuxSettings.textureCompression = TextureImporterCompression.CompressedHQ;
-                    linuxSettings.crunchedCompression = true;
-                    importer.SetPlatformTextureSettings(linuxSettings);
-                    changed = true;
-                }
+                    if (isAndroid)
+                    {
+                        TextureImporterPlatformSettings androidSettings = importer.GetPlatformTextureSettings("Android");
+                        if (!androidSettings.overridden || androidSettings.maxTextureSize > AndroidMaxTextureSize)
+                        {
+                            androidSettings.name = "Android";
+                            androidSettings.overridden = true;
+                            androidSettings.maxTextureSize = AndroidMaxTextureSize;
+                            androidSettings.format = TextureImporterFormat.ASTC_6x6;
+                            androidSettings.textureCompression = TextureImporterCompression.Compressed;
+                            importer.SetPlatformTextureSettings(androidSettings);
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        TextureImporterPlatformSettings linuxSettings = importer.GetPlatformTextureSettings("Standalone");
+                        if (!linuxSettings.overridden || linuxSettings.maxTextureSize > LinuxMaxTextureSize)
+                        {
+                            linuxSettings.name = "Standalone";
+                            linuxSettings.overridden = true;
+                            linuxSettings.maxTextureSize = LinuxMaxTextureSize;
+                            linuxSettings.textureCompression = TextureImporterCompression.Compressed;
+                            linuxSettings.crunchedCompression = false;
+                            importer.SetPlatformTextureSettings(linuxSettings);
+                            changed = true;
+                        }
+                    }
 
-                TextureImporterPlatformSettings androidSettings = importer.GetPlatformTextureSettings("Android");
-                if (!androidSettings.overridden || androidSettings.maxTextureSize > AndroidMaxTextureSize)
-                {
-                    androidSettings.name = "Android";
-                    androidSettings.overridden = true;
-                    androidSettings.maxTextureSize = AndroidMaxTextureSize;
-                    androidSettings.format = TextureImporterFormat.ASTC_6x6;
-                    androidSettings.textureCompression = TextureImporterCompression.Compressed;
-                    importer.SetPlatformTextureSettings(androidSettings);
-                    changed = true;
+                    if (changed)
+                    {
+                        EditorUtility.SetDirty(importer);
+                        importer.SaveAndReimport();
+                    }
                 }
-
-                if (changed)
-                {
-                    importer.SaveAndReimport();
-                }
+            }
+            finally
+            {
+                AssetDatabase.StopAssetEditing();
             }
         }
 
         private static void OptimizeAudioClips()
         {
-            string[] audioGuids = AssetDatabase.FindAssets("t:AudioClip");
-            foreach (string guid in audioGuids)
+            string[] audioGuids = AssetDatabase.FindAssets("t:AudioClip", new[] { "Assets" });
+            AssetDatabase.StartAssetEditing();
+            try
             {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                AudioImporter importer = AssetImporter.GetAtPath(path) as AudioImporter;
-                if (importer == null)
+                foreach (string guid in audioGuids)
                 {
-                    continue;
-                }
+                    string path = AssetDatabase.GUIDToAssetPath(guid);
+                    AudioImporter importer = AssetImporter.GetAtPath(path) as AudioImporter;
+                    if (importer == null)
+                    {
+                        continue;
+                    }
 
-                AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
-                AudioClipLoadType targetLoadType = clip != null && clip.length > StreamingAudioThresholdSeconds
-                    ? AudioClipLoadType.Streaming
-                    : AudioClipLoadType.CompressedInMemory;
+                    AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
+                    AudioClipLoadType targetLoadType = clip != null && clip.length > StreamingAudioThresholdSeconds
+                        ? AudioClipLoadType.Streaming
+                        : AudioClipLoadType.CompressedInMemory;
 
-                AudioImporterSampleSettings settings = importer.defaultSampleSettings;
-                if (settings.compressionFormat != AudioCompressionFormat.Vorbis ||
-                    Math.Abs(settings.quality - VorbisQuality) > 0.01f ||
-                    settings.loadType != targetLoadType)
-                {
-                    settings.compressionFormat = AudioCompressionFormat.Vorbis;
-                    settings.quality = VorbisQuality;
-                    settings.loadType = targetLoadType;
-                    importer.defaultSampleSettings = settings;
-                    importer.SaveAndReimport();
+                    AudioImporterSampleSettings settings = importer.defaultSampleSettings;
+                    if (settings.compressionFormat != AudioCompressionFormat.Vorbis ||
+                        Math.Abs(settings.quality - VorbisQuality) > 0.01f ||
+                        settings.loadType != targetLoadType)
+                    {
+                        settings.compressionFormat = AudioCompressionFormat.Vorbis;
+                        settings.quality = VorbisQuality;
+                        settings.loadType = targetLoadType;
+                        importer.defaultSampleSettings = settings;
+                        EditorUtility.SetDirty(importer);
+                        importer.SaveAndReimport();
+                    }
                 }
+            }
+            finally
+            {
+                AssetDatabase.StopAssetEditing();
             }
         }
     }

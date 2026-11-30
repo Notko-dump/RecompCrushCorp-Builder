@@ -71,7 +71,7 @@ namespace RecompCrushCorp.Editor
                 scenes = scenes,
                 locationPathName = outputPath,
                 target = target,
-                options = BuildOptions.CompressWithLz4HC
+                options = BuildOptions.CompressWithLz4
             };
 
             BuildReport report = BuildPipeline.BuildPlayer(options);
