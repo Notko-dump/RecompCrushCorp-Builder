@@ -89,6 +89,218 @@ FORCE_UPGRADE_PACKAGES = {
 }
 
 
+DOTS_SYSTEM_OVERRIDES = {
+    "BallSystem.cs": """using Unity.Entities;
+using Unity.Transforms;
+
+public partial struct BallSystem : ISystem
+{
+\tpublic partial struct BallJob : IJobEntity
+\t{
+\t\tpublic float deltaTime;
+
+\t\tpublic void Execute(ref BallData ball, ref LocalTransform transform)
+\t\t{
+\t\t\ttransform = transform.Translate(ball.speed * deltaTime * ball.direction);
+\t\t}
+\t}
+
+\tpublic void OnCreate(ref SystemState state)
+\t{
+\t\tstate.RequireForUpdate<BallData>();
+\t}
+
+\tpublic void OnUpdate(ref SystemState state)
+\t{
+\t\tstate.Dependency = new BallJob
+\t\t{
+\t\t\tdeltaTime = state.WorldUnmanaged.Time.DeltaTime
+\t\t}.ScheduleParallel(state.Dependency);
+\t}
+}
+""",
+    "BuildingSystemInitializer.cs": """using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using PerfectOrder.Destruction;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Transforms;
+using UnityEngine;
+
+namespace PerfectOrder.City;
+
+[BurstCompile]
+public partial struct BuildingSystemInitializer : ISystem
+{
+\tpublic partial struct InitializeJob : IJobEntity
+\t{
+\t\tpublic EntityCommandBuffer ecb;
+
+\t\tpublic void Execute(BuildingInitializeTag _, ref BuildingData data, ref BuildingLightingData lighting, ref DynamicBuffer<Child> group, ref DynamicBuffer<BuildingEmissiveColor> colors)
+\t\t{
+\t\t\tNativeArray<Child> array = group.ToNativeArray(Allocator.Temp);
+\t\t\tarray.Sort<Child, IndexComparer>(default);
+\t\t\tfor (int i = 0; i < array.Length; i++)
+\t\t\t{
+\t\t\t\tChild child = array[i];
+\t\t\t\tBuildingData component = new BuildingData
+\t\t\t\t{
+\t\t\t\t\tentity = data.entity,
+\t\t\t\t\tID = data.ID,
+\t\t\t\t\tisActive = data.isActive,
+\t\t\t\t\tareLightsOn = data.areLightsOn,
+\t\t\t\t\tlightsOnColor = data.lightsOnColor
+\t\t\t\t};
+\t\t\t\tBuildingLightingData component2 = new BuildingLightingData
+\t\t\t\t{
+\t\t\t\t\tvalue = lighting.value
+\t\t\t\t};
+\t\t\t\tif (i < colors.Length && !colors[i].color.Equals((Vector4)Color.black))
+\t\t\t\t{
+\t\t\t\t\tcomponent.lightsOnColor = (component2.value = colors[i].color);
+\t\t\t\t\tecb.AddComponent<BuildingData>(child.Value);
+\t\t\t\t\tecb.SetComponent(child.Value, component);
+\t\t\t\t\tecb.AddComponent<BuildingLightingData>(child.Value);
+\t\t\t\t\tecb.SetComponent(child.Value, component2);
+\t\t\t\t}
+\t\t\t}
+\t\t\tcolors.Clear();
+\t\t\tecb.RemoveComponent<BuildingInitializeTag>(data.entity);
+\t\t\tarray.Dispose();
+\t\t}
+\t}
+
+\t[StructLayout(LayoutKind.Sequential, Size = 1)]
+\tpublic struct IndexComparer : IComparer<Child>
+\t{
+\t\tpublic int Compare(Child lhs, Child rhs)
+\t\t{
+\t\t\treturn lhs.Value.Index.CompareTo(rhs.Value.Index);
+\t\t}
+\t}
+
+\tpublic void OnCreate(ref SystemState state)
+\t{
+\t\tstate.RequireForUpdate<BuildingInitializeTag>();
+\t}
+
+\t[BurstCompile]
+\tpublic void OnUpdate(ref SystemState state)
+\t{
+\t\tEntityCommandBuffer ecb = new EntityCommandBuffer(Allocator.TempJob);
+\t\tstate.Dependency = new InitializeJob
+\t\t{
+\t\t\tecb = ecb
+\t\t}.Schedule(state.Dependency);
+\t\tstate.Dependency.Complete();
+\t\tecb.Playback(state.EntityManager);
+\t\tecb.Dispose();
+\t}
+}
+""",
+    "BuildingSystem.cs": """using PerfectOrder.City;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Rendering;
+using Unity.Transforms;
+using UnityEngine;
+
+namespace PerfectOrder.Destruction;
+
+public partial struct BuildingSystem : ISystem
+{
+\tpublic partial struct DisableJob : IJobEntity
+\t{
+\t\tpublic EntityCommandBuffer ecb;
+
+\t\tpublic void Execute(ref BuildingData data, ref DynamicBuffer<Child> group)
+\t\t{
+\t\t\tif (!ECS_Data.Buildings.TryGetValue(data.ID, out var value))
+\t\t\t{
+\t\t\t\tECS_Data.CacheBakeBuilding(data.ID);
+\t\t\t}
+\t\t\telse if (data.isActive && value.isFlagged && ECS_Data.FlagBuilding(data.ID))
+\t\t\t{
+\t\t\t\tforeach (Child item in group)
+\t\t\t\t{
+\t\t\t\t\tecb.AddComponent<DisableRendering>(item.Value);
+\t\t\t\t\tecb.SetEnabled(item.Value, value: false);
+\t\t\t\t}
+\t\t\t\tecb.AddComponent<DisableRendering>(data.entity);
+\t\t\t\tecb.SetEnabled(data.entity, value: false);
+\t\t\t\tdata.isActive = false;
+\t\t\t}
+\t\t}
+\t}
+
+\tpublic partial struct NoBufferDisableJob : IJobEntity
+\t{
+\t\tpublic EntityCommandBuffer ecb;
+
+\t\tpublic void Execute(ref BuildingData data)
+\t\t{
+\t\t\tif (ECS_Data.Buildings.TryGetValue(data.ID, out var value) && data.isActive && value.isFlagged && ECS_Data.FlagBuilding(data.ID))
+\t\t\t{
+\t\t\t\tecb.AddComponent<DisableRendering>(data.entity);
+\t\t\t\tecb.SetEnabled(data.entity, value: false);
+\t\t\t\tdata.isActive = false;
+\t\t\t}
+\t\t}
+\t}
+
+\tpublic partial struct LightingJob : IJobEntity
+\t{
+\t\tpublic float4 onColor;
+\t\tpublic float4 offColor;
+
+\t\tpublic readonly void Execute(ref BuildingData data, ref BuildingLightingData lighting)
+\t\t{
+\t\t\tif (!ECS_Data.Buildings.TryGetValue(data.ID, out var value) || !data.isActive)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+\t\t\tif (value.areLightsOn)
+\t\t\t{
+\t\t\t\tif (!data.areLightsOn)
+\t\t\t\t{
+\t\t\t\t\tlighting.value = data.lightsOnColor;
+\t\t\t\t\tdata.areLightsOn = true;
+\t\t\t\t}
+\t\t\t}
+\t\t\telse if (data.areLightsOn)
+\t\t\t{
+\t\t\t\tlighting.value = offColor;
+\t\t\t\tdata.areLightsOn = false;
+\t\t\t}
+\t\t}
+\t}
+
+\tpublic void OnCreate(ref SystemState state, ref BuildingData data)
+\t{
+\t\tstate.RequireForUpdate<BuildingData>();
+\t}
+
+\tpublic void OnUpdate(ref SystemState state)
+\t{
+\t\tEntityCommandBuffer ecb = new EntityCommandBuffer(Allocator.TempJob);
+\t\tstate.Dependency = new DisableJob { ecb = ecb }.Schedule(state.Dependency);
+\t\tstate.Dependency = new NoBufferDisableJob { ecb = ecb }.Schedule(state.Dependency);
+\t\tstate.Dependency = new LightingJob
+\t\t{
+\t\t\tonColor = (Vector4)Color.white,
+\t\t\toffColor = (Vector4)Color.black
+\t\t}.Schedule(state.Dependency);
+\t\tstate.Dependency.Complete();
+\t\tecb.Playback(state.EntityManager);
+\t\tecb.Dispose();
+\t}
+}
+""",
+}
+
+
 def patch_scripts(assets_dir: Path) -> None:
     for pattern in ("AssemblyTypeRegistry.cs*", "__JobReflectionRegistrationOutput__*.cs*", "__UnmanagedPostProcessorOutput__*.cs*"):
         for match in assets_dir.rglob(pattern):
@@ -96,6 +308,10 @@ def patch_scripts(assets_dir: Path) -> None:
             print(f"Removed DOTS codegen file: {match}")
 
     for cs_file in assets_dir.rglob("*.cs"):
+        if cs_file.name in DOTS_SYSTEM_OVERRIDES:
+            cs_file.write_text(DOTS_SYSTEM_OVERRIDES[cs_file.name], encoding="utf-8")
+            print(f"Replaced DOTS system with sourcegen-clean implementation: {cs_file}")
+            continue
         text = cs_file.read_text(encoding="utf-8", errors="replace")
         updated = MONO_PINVOKE_ATTR_RE.sub("", text)
         updated = DOTS_GEN_ATTR_RE.sub("", updated)
@@ -178,6 +394,18 @@ def merge_manifest(project_root: Path) -> None:
     print(json.dumps(data, indent=2))
 
 
+def enable_unsafe_compilation(project_root: Path, assets_dir: Path) -> None:
+    (assets_dir / "csc.rsp").write_text("-unsafe\n", encoding="utf-8")
+    ps_path = project_root / "ProjectSettings" / "ProjectSettings.asset"
+    if ps_path.exists():
+        content = ps_path.read_text(encoding="utf-8", errors="replace")
+        updated = re.sub(r"(allowUnsafeCode:\s*)0", r"\g<1>1", content)
+        if updated != content:
+            ps_path.write_text(updated, encoding="utf-8")
+            print("Enabled allowUnsafeCode in ProjectSettings.asset")
+    print("Configured Assets/csc.rsp with -unsafe")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: prepare_unity_project.py <unity-project-root>", file=sys.stderr)
@@ -192,6 +420,7 @@ def main() -> int:
     remove_windows_only_native_plugins(assets_dir)
     remove_duplicate_unity_plugins(assets_dir)
     remove_dummy_liltoon_shaders(assets_dir)
+    enable_unsafe_compilation(project_root, assets_dir)
     merge_manifest(project_root)
     return 0
 
