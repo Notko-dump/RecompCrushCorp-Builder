@@ -203,11 +203,15 @@ jobs:
       - name: Normalize Unity build output path
         if: ${{ !inputs.skip_player_build }}
         run: |
-          mkdir -p "builds/${{ inputs.target_platform }}"
-          if [ -d "unity-project/builds/${{ inputs.target_platform }}" ] && [ -n "$(ls -A "unity-project/builds/${{ inputs.target_platform }}")" ]; then
-            shopt -s dotglob nullglob
-            mv unity-project/builds/${{ inputs.target_platform }}/* "builds/${{ inputs.target_platform }}/"
-            shopt -u dotglob nullglob
+          sudo mkdir -p "builds/${{ inputs.target_platform }}"
+          sudo chown -R "$(id -u):$(id -g)" builds
+          if [ -d "unity-project/builds/${{ inputs.target_platform }}" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "unity-project/builds/${{ inputs.target_platform }}"
+            if [ -n "$(ls -A "unity-project/builds/${{ inputs.target_platform }}")" ]; then
+              shopt -s dotglob nullglob
+              mv unity-project/builds/${{ inputs.target_platform }}/* "builds/${{ inputs.target_platform }}/"
+              shopt -u dotglob nullglob
+            fi
           fi
           find builds -maxdepth 4 || true
 
