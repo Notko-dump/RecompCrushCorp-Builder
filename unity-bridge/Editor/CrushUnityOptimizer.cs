@@ -487,7 +487,7 @@ namespace RecompCrushCorp.Editor
                 "TextMeshPro/Distance Field"
             };
 
-            GraphicsSettings settings = GraphicsSettings.GetGraphicsSettings();
+            UnityEngine.Object settings = GraphicsSettings.GetGraphicsSettings();
             if (settings == null)
             {
                 return;
