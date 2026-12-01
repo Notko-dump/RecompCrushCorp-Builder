@@ -272,7 +272,7 @@ jobs:
             unity-library-v2-${{ inputs.target_platform }}-
             unity-library-${{ inputs.target_platform }}-
 
-      - name: Invalidate stale lilToon 1.8.5 package cache
+      - name: Invalidate stale lilToon package cache
         run: |
           sudo rm -rf unity-project/Library/PackageCache/jp.lilxyzw.liltoon* || true
           if [ -f unity-project/Packages/packages-lock.json ]; then
@@ -283,10 +283,10 @@ jobs:
           d = json.loads(p.read_text(encoding='utf-8'))
           deps = d.get('dependencies', {})
           cur = deps.get('jp.lilxyzw.liltoon', {})
-          if '1.8.5' in str(cur.get('version', '')) or '1.8.5' in str(cur.get('hash', '')):
+          if cur and cur.get('version') != 'file:jp.lilxyzw.liltoon':
               deps.pop('jp.lilxyzw.liltoon', None)
               p.write_text(json.dumps(d, indent=2) + '\n', encoding='utf-8')
-              print('Cleared stale lilToon 1.8.5 lock entry')
+              print('Cleared stale lilToon lock entry so embedded URP-writable package loads')
           PY
           fi
 

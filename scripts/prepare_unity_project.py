@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MONO_PINVOKE_ATTR_RE = re.compile(
@@ -957,7 +958,61 @@ def process_dummy_shaders(project_root: Path, assets_dir: Path) -> None:
     )
 
 
-def merge_manifest(project_root: Path) -> None:
+def install_embedded_liltoon(project_root: Path) -> bool:
+    """Install lilToon 2.4.1 into Packages/jp.lilxyzw.liltoon as a writable embedded package."""
+    pkg_dir = project_root / "Packages" / "jp.lilxyzw.liltoon"
+    pkg_json = pkg_dir / "package.json"
+    if (
+        pkg_json.is_file()
+        and '"2.4.1"' in pkg_json.read_text(encoding="utf-8", errors="replace")
+        and (pkg_dir / "Shader" / "lts.shader").is_file()
+    ):
+        print(f"Using existing embedded lilToon 2.4.1 at {pkg_dir}")
+        return True
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        clone_dir = Path(tmpdir) / "lilToon"
+        cmd1 = subprocess.run(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--branch",
+                "2.4.1",
+                "--filter=blob:none",
+                "--sparse",
+                "https://github.com/lilxyzw/lilToon.git",
+                str(clone_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cmd1.returncode != 0:
+            print(f"Warning: failed to clone lilToon 2.4.1 ({cmd1.returncode}): {cmd1.stderr.strip()}")
+            return False
+
+        cmd2 = subprocess.run(
+            ["git", "-C", str(clone_dir), "sparse-checkout", "set", "Assets/lilToon"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        src_dir = clone_dir / "Assets" / "lilToon"
+        if cmd2.returncode != 0 or not (src_dir / "package.json").is_file():
+            print(f"Warning: failed to checkout Assets/lilToon: {cmd2.stderr.strip()}")
+            return False
+
+        if pkg_dir.exists():
+            shutil.rmtree(pkg_dir)
+        pkg_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src_dir, pkg_dir)
+        print(f"Installed writable embedded lilToon 2.4.1 at {pkg_dir}")
+        return True
+
+
+def merge_manifest(project_root: Path, use_local_liltoon: bool = False) -> None:
     manifest_path = project_root / "Packages" / "manifest.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     if manifest_path.exists():
@@ -969,7 +1024,23 @@ def merge_manifest(project_root: Path) -> None:
         deps.setdefault(pkg, ver)
     for pkg, ver in FORCE_UPGRADE_PACKAGES.items():
         deps[pkg] = ver
+    if use_local_liltoon or (project_root / "Packages" / "jp.lilxyzw.liltoon" / "package.json").is_file():
+        deps["jp.lilxyzw.liltoon"] = "file:jp.lilxyzw.liltoon"
     manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    lock_path = project_root / "Packages" / "packages-lock.json"
+    if lock_path.is_file():
+        try:
+            lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+            lock_deps = lock_data.get("dependencies", {})
+            cur = lock_deps.get("jp.lilxyzw.liltoon", {})
+            if cur and cur.get("version") != deps["jp.lilxyzw.liltoon"]:
+                lock_deps.pop("jp.lilxyzw.liltoon", None)
+                lock_path.write_text(json.dumps(lock_data, indent=2) + "\n", encoding="utf-8")
+                print("Removed mismatched jp.lilxyzw.liltoon entry from Packages/packages-lock.json")
+        except Exception as exc:
+            print(f"Warning: failed to inspect packages-lock.json: {exc}")
+
     print(f"Updated Packages/manifest.json ({len(deps)} dependencies)")
     print(json.dumps(data, indent=2))
 
@@ -1492,7 +1563,8 @@ def main() -> int:
     process_dummy_shaders(project_root, assets_dir)
     transcode_videos_to_webm(assets_dir)
     enable_unsafe_compilation(project_root, assets_dir)
-    merge_manifest(project_root)
+    use_local_liltoon = install_embedded_liltoon(project_root)
+    merge_manifest(project_root, use_local_liltoon=use_local_liltoon)
     return 0
 
 

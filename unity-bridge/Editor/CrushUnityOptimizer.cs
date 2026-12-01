@@ -6,10 +6,8 @@ using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using UnityEditor;
-using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.SceneManagement;
 using Debug = UnityEngine.Debug;
 
 namespace RecompCrushCorp.Editor
@@ -85,10 +83,17 @@ namespace RecompCrushCorp.Editor
         {
             EnsureInputSystemEnabled();
             EnsureTmpShadersExtracted();
+            EnsureUrpPostProcessAssets();
+            EnsureLilToonConfiguredForUrp();
 
             Shader lilToonShader = Shader.Find("lilToon");
             Shader lilToonCutoutShader = Shader.Find("Hidden/lilToonCutout") ?? lilToonShader;
             Shader lilToonTransparentShader = Shader.Find("Hidden/lilToonTransparent") ?? lilToonShader;
+            Debug.Log(
+                "[RecompCrushCorp] lilToon shader status: " +
+                (lilToonShader != null
+                    ? (lilToonShader.name + " isSupported=" + lilToonShader.isSupported)
+                    : "null"));
             Shader urpLitShader = Shader.Find("Universal Render Pipeline/Lit");
             Shader urpUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
             Shader tmpSdfShader = Shader.Find("TextMeshPro/Distance Field")
@@ -202,8 +207,6 @@ namespace RecompCrushCorp.Editor
 
             RepairTmpFontMaterials(tmpSdfShader);
             EnsureDialogueSpriteSetsInResources();
-            SanitizeBrokenSubScenes();
-            EnsureUrpPostProcessAssets();
             OptimizeUrpQualitySettings();
             EnsureAlwaysIncludedShaders();
 
@@ -373,7 +376,7 @@ namespace RecompCrushCorp.Editor
                 mat.SetOverrideTag("RenderType", "TransparentCutout");
                 mat.renderQueue = (int)RenderQueue.AlphaTest;
             }
-            else if (isTransparent && !isLilToon && (fallback == urpLitShader || fallback == urpUnlitShader))
+            else if (isTransparent && (fallback == urpLitShader || fallback == urpUnlitShader))
             {
                 if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
                 if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
@@ -575,9 +578,9 @@ namespace RecompCrushCorp.Editor
 
             if (isLilToon)
             {
-                if (isCutout && lilToonCutoutShader != null) return lilToonCutoutShader;
-                if (isTransparent && lilToonTransparentShader != null) return lilToonTransparentShader;
-                if (lilToonShader != null) return lilToonShader;
+                if (isCutout && lilToonCutoutShader != null && lilToonCutoutShader.isSupported) return lilToonCutoutShader;
+                if (isTransparent && lilToonTransparentShader != null && lilToonTransparentShader.isSupported) return lilToonTransparentShader;
+                if (lilToonShader != null && lilToonShader.isSupported) return lilToonShader;
             }
 
             if (mat.HasProperty("_FaceColor") && mat.HasProperty("_OutlineWidth") && tmpSdfShader != null)
@@ -719,6 +722,31 @@ namespace RecompCrushCorp.Editor
 
         private static void EnsureUrpPostProcessAssets()
         {
+            RenderPipelineAsset fallbackRp = GraphicsSettings.defaultRenderPipeline ?? QualitySettings.renderPipeline;
+            if (fallbackRp == null && QualitySettings.names != null)
+            {
+                for (int q = QualitySettings.names.Length - 1; q >= 0; q--)
+                {
+                    fallbackRp = QualitySettings.GetRenderPipelineAssetAt(q);
+                    if (fallbackRp != null)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (GraphicsSettings.defaultRenderPipeline == null && fallbackRp != null)
+            {
+                GraphicsSettings.defaultRenderPipeline = fallbackRp;
+                UnityEngine.Object gsAsset = GraphicsSettings.GetGraphicsSettings();
+                if (gsAsset != null)
+                {
+                    EditorUtility.SetDirty(gsAsset);
+                }
+                AssetDatabase.SaveAssets();
+                Debug.Log("[RecompCrushCorp] Assigned GraphicsSettings.defaultRenderPipeline=" + fallbackRp.name);
+            }
+
             var targets = new HashSet<UnityEngine.Object>();
             UnityEngine.Object graphicsSettings = GraphicsSettings.GetGraphicsSettings();
             if (graphicsSettings != null) targets.Add(graphicsSettings);
@@ -1527,61 +1555,159 @@ namespace RecompCrushCorp.Editor
             return true;
         }
 
-        private static void SanitizeBrokenSubScenes()
+        private static Type FindEditorType(string fullName)
         {
-            Type subSceneType = Type.GetType("Unity.Scenes.SubScene, Unity.Scenes");
-            if (subSceneType == null)
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = asm.GetType(fullName, false);
+                if (t != null)
+                {
+                    return t;
+                }
+            }
+            return null;
+        }
+
+        private static void EnsureLilToonConfiguredForUrp()
+        {
+            Shader before = Shader.Find("lilToon");
+            bool beforeSupported = before != null && before.isSupported;
+
+            string currentRpFile = null;
+            string[] candidates =
+            {
+                "Packages/jp.lilxyzw.liltoon/Editor/CurrentRP.txt",
+                "Assets/lilToon/Editor/CurrentRP.txt"
+            };
+            foreach (string candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                {
+                    currentRpFile = candidate;
+                    break;
+                }
+            }
+
+            string rpText = currentRpFile != null ? File.ReadAllText(currentRpFile) : string.Empty;
+            bool fileNeedsUrp = !string.IsNullOrEmpty(rpText) &&
+                                !rpText.TrimStart().StartsWith("URP", StringComparison.OrdinalIgnoreCase);
+
+            if (beforeSupported && !fileNeedsUrp)
             {
                 return;
             }
 
-            int disabledCount = 0;
-            foreach (EditorBuildSettingsScene buildScene in EditorBuildSettings.scenes)
-            {
-                if (!buildScene.enabled || string.IsNullOrEmpty(buildScene.path) || !File.Exists(buildScene.path))
-                {
-                    continue;
-                }
+            Type rpReaderType = FindEditorType("lilToon.lilRenderPipelineReader");
+            Type settingType = FindEditorType("lilToon.lilToonSetting");
+            Type startupType = FindEditorType("lilToon.lilStartup");
 
-                Scene scene = EditorSceneManager.OpenScene(buildScene.path, OpenSceneMode.Single);
-                bool sceneDirty = false;
-                foreach (GameObject root in scene.GetRootGameObjects())
+            string detectedRp = "unknown";
+            if (rpReaderType != null)
+            {
+                MethodInfo getRp = rpReaderType.GetMethod("GetRP", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (getRp != null)
                 {
-                    foreach (Component comp in root.GetComponentsInChildren(subSceneType, true))
+                    try
                     {
-                        var ser = new SerializedObject(comp);
-                        SerializedProperty sceneAssetProp = ser.FindProperty("_SceneAsset");
-                        bool missingAsset = sceneAssetProp != null && sceneAssetProp.objectReferenceValue == null;
-                        if (missingAsset)
+                        object rpVal = getRp.Invoke(null, null);
+                        detectedRp = rpVal != null ? rpVal.ToString() : "null";
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            Debug.Log(
+                "[RecompCrushCorp] Ensuring lilToon URP shader unpacking (beforeSupported=" +
+                beforeSupported + ", detectedRP=" + detectedRp + ", currentRpFile=" + (currentRpFile ?? "none") + ")");
+
+            if (currentRpFile != null && !beforeSupported)
+            {
+                try
+                {
+                    File.WriteAllText(currentRpFile, "BRP\r\nDirect3D11\r\n");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[RecompCrushCorp] Failed to reset lilToon CurrentRP.txt: " + ex.Message);
+                }
+            }
+
+            bool invokedApply = false;
+            if (settingType != null)
+            {
+                try
+                {
+                    object setting = Activator.CreateInstance(settingType);
+                    MethodInfo initMethod = settingType.GetMethod("InitializeShaderSetting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (initMethod != null)
+                    {
+                        object[] args = new object[] { setting };
+                        initMethod.Invoke(null, args);
+                        setting = args[0];
+                    }
+
+                    MethodInfo turnOnMethod = settingType.GetMethod("TurnOnAllShaderSetting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    if (turnOnMethod != null)
+                    {
+                        object[] args = new object[] { setting };
+                        turnOnMethod.Invoke(null, args);
+                        setting = args[0];
+                    }
+
+                    foreach (MethodInfo m in settingType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                    {
+                        if (m.Name != "ApplyShaderSetting")
                         {
-                            SerializedProperty autoLoadProp = ser.FindProperty("AutoLoadScene");
-                            if (autoLoadProp != null && autoLoadProp.boolValue)
-                            {
-                                autoLoadProp.boolValue = false;
-                                ser.ApplyModifiedPropertiesWithoutUndo();
-                            }
-                            if (comp is Behaviour beh && beh.enabled)
-                            {
-                                beh.enabled = false;
-                                EditorUtility.SetDirty(comp);
-                                sceneDirty = true;
-                                disabledCount++;
-                            }
+                            continue;
+                        }
+                        ParameterInfo[] ps = m.GetParameters();
+                        if (ps.Length == 2)
+                        {
+                            m.Invoke(null, new object[] { setting, "RecompCrushCorp URP" });
+                            invokedApply = true;
+                            break;
+                        }
+                        if (ps.Length == 1)
+                        {
+                            m.Invoke(null, new object[] { setting });
+                            invokedApply = true;
+                            break;
                         }
                     }
                 }
-
-                if (sceneDirty)
+                catch (Exception ex)
                 {
-                    EditorSceneManager.MarkSceneDirty(scene);
-                    EditorSceneManager.SaveScene(scene);
+                    Debug.LogWarning("[RecompCrushCorp] lilToon ApplyShaderSetting reflection failed: " + ex.Message);
                 }
             }
 
-            if (disabledCount > 0)
+            if (!invokedApply && startupType != null)
             {
-                Debug.Log("[RecompCrushCorp] Disabled " + disabledCount + " SubScene component(s) with missing SceneAsset.");
+                MethodInfo startupMethod = startupType.GetMethod("lilStartupMethod", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (startupMethod != null)
+                {
+                    try
+                    {
+                        startupMethod.Invoke(null, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning("[RecompCrushCorp] lilStartupMethod invocation failed: " + ex.Message);
+                    }
+                }
             }
+
+            if (Directory.Exists("Packages/jp.lilxyzw.liltoon/Shader"))
+            {
+                AssetDatabase.ImportAsset("Packages/jp.lilxyzw.liltoon/Shader", ImportAssetOptions.ImportRecursive | ImportAssetOptions.ForceSynchronousImport);
+            }
+            else if (Directory.Exists("Assets/lilToon/Shader"))
+            {
+                AssetDatabase.ImportAsset("Assets/lilToon/Shader", ImportAssetOptions.ImportRecursive | ImportAssetOptions.ForceSynchronousImport);
+            }
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
 
         private static void OptimizeTextures()
