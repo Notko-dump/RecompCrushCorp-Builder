@@ -360,11 +360,15 @@ SIMPLE_SKYBOX_SHADER = """Shader "OccaSoftware/SuperSimpleSkybox"
 PACKAGE_DUMMY_SHADER_PREFIXES = (
     "lilToon",
     "Hidden/lilToon",
+    "Hidden/ltspass_",
     "_lil/",
     "TextMeshPro/",
     "Hidden/ProBuilder/",
     "Universal Render Pipeline/",
     "Hidden/Universal Render Pipeline/",
+    "Hidden/Universal/",
+    "Hidden/Core/",
+    "Hidden/CoreSRP/",
     "TerrainEngine/",
     "Hidden/TerrainEngine/",
     "Sprites/",
@@ -408,6 +412,15 @@ def patch_scripts(assets_dir: Path) -> None:
             updated = updated.replace(
                 "Volume component = GetComponent<Volume>();",
                 "Volume component = GetComponent<Volume>();\n\t\t\t\tif (component == null) { yield break; }",
+            )
+        elif cs_file.name == "GameManager.cs":
+            updated = updated.replace(
+                'int num = Application.version.LastIndexOf("_v");',
+                'int num = Application.version.LastIndexOf("_v");\n\t\t\t\tif (num < 0)\n\t\t\t\t{\n\t\t\t\t\tnumberText.text = string.IsNullOrEmpty(Application.version) ? "v0.2.1e" : Application.version;\n\t\t\t\t\tbuildDesignation.text = "Alpha";\n\t\t\t\t\tInitializeUniqueUserGUID();\n\t\t\t\t\treturn;\n\t\t\t\t}',
+            )
+            updated = updated.replace(
+                "userGUID.gameObject.SetActive(value: false);",
+                "if ((bool)userGUID) { userGUID.gameObject.SetActive(value: false); }",
             )
         if updated != text:
             cs_file.write_text(updated, encoding="utf-8")

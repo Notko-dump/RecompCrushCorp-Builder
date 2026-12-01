@@ -114,57 +114,25 @@ public static class PluginScriptMapper
         foreach (TypeDefinitionHandle handle in reader.TypeDefinitions)
         {
             TypeDefinition typeDef = reader.GetTypeDefinition(handle);
+            // Nested types are not serialized as standalone MonoScripts by Unity and share the outer
+            // namespace + leaf name hash key, which would otherwise overwrite top-level components
+            // such as UnityEngine.Rendering.Volume with ProbeReferenceVolume+Volume.
+            if (!typeDef.GetDeclaringType().IsNil)
+            {
+                continue;
+            }
+
             string typeName = StripGenericArity(reader.GetString(typeDef.Name));
             if (string.IsNullOrEmpty(typeName) || typeName == "<Module>" || typeName.StartsWith("<", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            string rootNamespace = ResolveNamespace(reader, typeDef);
-            string fullName = BuildFullName(reader, typeDef, typeName, rootNamespace);
+            string rootNamespace = reader.GetString(typeDef.Namespace);
+            string fullName = string.IsNullOrEmpty(rootNamespace) ? typeName : $"{rootNamespace}.{typeName}";
             int fileId = ComputeDllFileId(rootNamespace, typeName);
             mappings[$"{dllGuid}:{fileId}"] = fullName;
         }
-    }
-
-    private static string ResolveNamespace(MetadataReader reader, TypeDefinition typeDef)
-    {
-        TypeDefinition current = typeDef;
-        while (true)
-        {
-            TypeDefinitionHandle declaring = current.GetDeclaringType();
-            if (declaring.IsNil)
-            {
-                return reader.GetString(current.Namespace);
-            }
-
-            current = reader.GetTypeDefinition(declaring);
-        }
-    }
-
-    private static string BuildFullName(
-        MetadataReader reader,
-        TypeDefinition typeDef,
-        string leafName,
-        string rootNamespace)
-    {
-        var nestedParts = new List<string> { leafName };
-        TypeDefinition current = typeDef;
-        while (true)
-        {
-            TypeDefinitionHandle declaring = current.GetDeclaringType();
-            if (declaring.IsNil)
-            {
-                break;
-            }
-
-            current = reader.GetTypeDefinition(declaring);
-            nestedParts.Add(StripGenericArity(reader.GetString(current.Name)));
-        }
-
-        nestedParts.Reverse();
-        string combined = string.Join("+", nestedParts);
-        return string.IsNullOrEmpty(rootNamespace) ? combined : $"{rootNamespace}.{combined}";
     }
 
     private static string StripGenericArity(string name)

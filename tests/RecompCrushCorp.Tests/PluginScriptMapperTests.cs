@@ -46,6 +46,7 @@ public sealed class PluginScriptMapperTests : IDisposable
         Assert.Equal(
             "RecompCrushCorp.Core.PluginScriptMapper",
             report.Mappings[$"{guid}:{fileId}"]);
+        Assert.DoesNotContain(report.Mappings.Values, value => value.Contains('+'));
     }
 
     public void Dispose()

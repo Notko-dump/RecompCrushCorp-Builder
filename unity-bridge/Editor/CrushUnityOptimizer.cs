@@ -1,11 +1,14 @@
 #if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Debug = UnityEngine.Debug;
 
 namespace RecompCrushCorp.Editor
 {
@@ -78,12 +81,16 @@ namespace RecompCrushCorp.Editor
 
         public static ValidationSummary ValidateProjectAssets()
         {
+            EnsureTmpShadersExtracted();
+
             Shader lilToonShader = Shader.Find("lilToon");
             Shader lilToonCutoutShader = Shader.Find("Hidden/lilToonCutout") ?? lilToonShader;
             Shader lilToonTransparentShader = Shader.Find("Hidden/lilToonTransparent") ?? lilToonShader;
             Shader urpLitShader = Shader.Find("Universal Render Pipeline/Lit");
             Shader urpUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
-            Shader tmpSdfShader = Shader.Find("TextMeshPro/Distance Field");
+            Shader tmpSdfShader = Shader.Find("TextMeshPro/Distance Field")
+                                  ?? Shader.Find("TextMeshPro/Mobile/Distance Field")
+                                  ?? Shader.Find("Hidden/TextCore/Distance Field SSD");
 
             Dictionary<string, string> dummyShaderMap = LoadDummyShaderMap();
 
@@ -110,9 +117,16 @@ namespace RecompCrushCorp.Editor
                                              mat.shader != null &&
                                              string.Equals(mat.shader.name, origShaderName, StringComparison.Ordinal);
 
+                bool isBrokenSdfMaterial = mat.name.IndexOf("SDF", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                           (mat.shader == null ||
+                                            !mat.HasProperty("_Stencil") ||
+                                            (mat.shader.name.IndexOf("TextMeshPro", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                             mat.shader.name.IndexOf("TextCore", StringComparison.OrdinalIgnoreCase) < 0));
+
                 bool needsRepair = mat.shader == null ||
                                    string.Equals(mat.shader.name, ErrorShaderName, StringComparison.Ordinal) ||
-                                   isRetainedCustomDummy;
+                                   isRetainedCustomDummy ||
+                                   isBrokenSdfMaterial;
 
                 if (needsRepair)
                 {
@@ -140,7 +154,8 @@ namespace RecompCrushCorp.Editor
                 else if (mat.shader.name.StartsWith(DummyShaderPrefix, StringComparison.Ordinal) &&
                          mat.shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) < 0 &&
                          mat.shader.name.IndexOf("VFX", StringComparison.OrdinalIgnoreCase) < 0 &&
-                         mat.shader.name.IndexOf("TerrainEngine", StringComparison.OrdinalIgnoreCase) < 0)
+                         mat.shader.name.IndexOf("TerrainEngine", StringComparison.OrdinalIgnoreCase) < 0 &&
+                         mat.shader.name.IndexOf("TextCore", StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     dummyShaders++;
                     Debug.LogWarning("[RecompCrushCorp] Hidden/dummy shader '" + mat.shader.name + "' on " + path);
@@ -153,6 +168,7 @@ namespace RecompCrushCorp.Editor
                 }
             }
 
+            EnsureUrpPostProcessAssets();
             EnsureAlwaysIncludedShaders();
 
             if (repairedMaterials > 0)
@@ -434,11 +450,25 @@ namespace RecompCrushCorp.Editor
                 if (origShaderName.IndexOf("TMP_SDF", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     origShaderName.IndexOf("TextMeshPro", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
+                    if (origShaderName.IndexOf("Mobile", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Shader mobileSdf = Shader.Find("TextMeshPro/Mobile/Distance Field");
+                        if (mobileSdf != null)
+                        {
+                            return mobileSdf;
+                        }
+                    }
+
                     if (tmpSdfShader != null)
                     {
                         return tmpSdfShader;
                     }
                 }
+            }
+
+            if (mat.name.IndexOf("SDF", StringComparison.OrdinalIgnoreCase) >= 0 && tmpSdfShader != null)
+            {
+                return tmpSdfShader;
             }
 
             if (mat.name.IndexOf("Sprite", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -479,12 +509,373 @@ namespace RecompCrushCorp.Editor
             return urpUnlitShader;
         }
 
+        private static void EnsureTmpShadersExtracted()
+        {
+            if (Shader.Find("TextMeshPro/Distance Field") != null &&
+                Shader.Find("TextMeshPro/Mobile/Distance Field") != null)
+            {
+                return;
+            }
+
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            string packagePath = FindTmpEssentialPackage(projectRoot);
+            if (string.IsNullOrEmpty(packagePath))
+            {
+                Debug.LogWarning("[RecompCrushCorp] TMP Essential Resources.unitypackage not found.");
+                return;
+            }
+
+            string tempExtractDir = Path.Combine(Path.GetTempPath(), "crush_tmp_pkg_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempExtractDir);
+            try
+            {
+                var psi = new ProcessStartInfo("tar", $"-xzf \"{packagePath}\" -C \"{tempExtractDir}\"")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (Process proc = Process.Start(psi))
+                {
+                    proc.WaitForExit();
+                    if (proc.ExitCode != 0)
+                    {
+                        Debug.LogWarning("[RecompCrushCorp] Failed to extract TMP Essential Resources: " + proc.StandardError.ReadToEnd());
+                        return;
+                    }
+                }
+
+                int copied = 0;
+                foreach (string guidDir in Directory.GetDirectories(tempExtractDir))
+                {
+                    string pathnameFile = Path.Combine(guidDir, "pathname");
+                    string assetFile = Path.Combine(guidDir, "asset");
+                    if (!File.Exists(pathnameFile) || !File.Exists(assetFile))
+                    {
+                        continue;
+                    }
+
+                    string rawPath = File.ReadAllLines(pathnameFile)[0].Trim().Replace('\\', '/');
+                    if (!rawPath.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) &&
+                        !rawPath.EndsWith(".cginc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string destRel = rawPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase)
+                        ? rawPath
+                        : "Assets/TextMesh Pro/Shaders/" + Path.GetFileName(rawPath);
+                    string destFull = Path.Combine(projectRoot, destRel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destFull));
+                    File.Copy(assetFile, destFull, true);
+
+                    string metaFile = Path.Combine(guidDir, "asset.meta");
+                    if (File.Exists(metaFile))
+                    {
+                        File.Copy(metaFile, destFull + ".meta", true);
+                    }
+                    copied++;
+                }
+
+                if (copied > 0)
+                {
+                    Debug.Log("[RecompCrushCorp] Extracted " + copied + " TMP shaders/cgincs from TMP Essential Resources.");
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[RecompCrushCorp] Exception extracting TMP shaders: " + ex.Message);
+            }
+            finally
+            {
+                if (Directory.Exists(tempExtractDir))
+                {
+                    Directory.Delete(tempExtractDir, true);
+                }
+            }
+        }
+
+        private static string FindTmpEssentialPackage(string projectRoot)
+        {
+            string[] searchRoots = new[]
+            {
+                Path.Combine(projectRoot, "Packages"),
+                Path.Combine(projectRoot, "Library", "PackageCache")
+            };
+
+            foreach (string root in searchRoots)
+            {
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                foreach (string dir in Directory.GetDirectories(root, "com.unity.ugui*", SearchOption.TopDirectoryOnly))
+                {
+                    string candidate = Path.Combine(dir, "Package Resources", "TMP Essential Resources.unitypackage");
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static void EnsureUrpPostProcessAssets()
+        {
+            var targets = new HashSet<UnityEngine.Object>();
+            UnityEngine.Object graphicsSettings = GraphicsSettings.GetGraphicsSettings();
+            if (graphicsSettings != null) targets.Add(graphicsSettings);
+            if (GraphicsSettings.defaultRenderPipeline != null) targets.Add(GraphicsSettings.defaultRenderPipeline);
+            if (QualitySettings.renderPipeline != null) targets.Add(QualitySettings.renderPipeline);
+
+            for (int q = 0; q < QualitySettings.names.Length; q++)
+            {
+                RenderPipelineAsset rp = QualitySettings.GetRenderPipelineAssetAt(q);
+                if (rp != null) targets.Add(rp);
+            }
+
+            TryAddGlobalRenderPipelineSettings(targets);
+
+            UnityEngine.Object postProcessDataAsset = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(
+                "Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset");
+
+            foreach (string guid in AssetDatabase.FindAssets("t:ScriptableObject", new[] { "Assets" }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                UnityEngine.Object asset = AssetDatabase.LoadAssetAtPath<ScriptableObject>(path);
+                if (asset == null)
+                {
+                    continue;
+                }
+
+                string fullName = asset.GetType().FullName ?? string.Empty;
+                if (fullName.StartsWith("UnityEngine.Rendering.", StringComparison.Ordinal))
+                {
+                    targets.Add(asset);
+                    if (postProcessDataAsset == null && fullName.EndsWith("PostProcessData", StringComparison.Ordinal))
+                    {
+                        postProcessDataAsset = asset;
+                    }
+                }
+            }
+
+            MethodInfo reloadMethod = FindResourceReloaderMethod();
+            int repairedRefs = 0;
+            int dirtyTargets = 0;
+
+            foreach (UnityEngine.Object target in targets)
+            {
+                if (target == null)
+                {
+                    continue;
+                }
+
+                if (reloadMethod != null)
+                {
+                    try
+                    {
+                        reloadMethod.Invoke(null, new object[] { target, "Packages/com.unity.render-pipelines.universal" });
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                int fixedOnTarget = RepairUrpSerializedShaders(target, postProcessDataAsset);
+                if (fixedOnTarget > 0)
+                {
+                    EditorUtility.SetDirty(target);
+                    dirtyTargets++;
+                    repairedRefs += fixedOnTarget;
+                }
+            }
+
+            if (dirtyTargets > 0)
+            {
+                AssetDatabase.SaveAssets();
+            }
+
+            Debug.Log("[RecompCrushCorp] URP resource repair: targets=" + targets.Count +
+                      ", dirtyTargets=" + dirtyTargets +
+                      ", repairedRefs=" + repairedRefs);
+        }
+
+        private static void TryAddGlobalRenderPipelineSettings(HashSet<UnityEngine.Object> targets)
+        {
+            try
+            {
+                Type urpType = Type.GetType("UnityEngine.Rendering.Universal.UniversalRenderPipeline, Unity.RenderPipelines.Universal.Runtime");
+                if (urpType == null)
+                {
+                    return;
+                }
+
+                foreach (MethodInfo method in typeof(GraphicsSettings).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                {
+                    if (method.Name == "GetSettingsForRenderPipeline" &&
+                        method.IsGenericMethodDefinition &&
+                        method.GetParameters().Length == 0)
+                    {
+                        MethodInfo generic = method.MakeGenericMethod(urpType);
+                        var globalSettings = generic.Invoke(null, null) as UnityEngine.Object;
+                        if (globalSettings != null)
+                        {
+                            targets.Add(globalSettings);
+                        }
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static MethodInfo FindResourceReloaderMethod()
+        {
+            Type reloaderType = Type.GetType("UnityEngine.Rendering.ResourceReloader, Unity.RenderPipelines.Core.Runtime");
+            if (reloaderType == null)
+            {
+                return null;
+            }
+
+            return reloaderType.GetMethod(
+                "ReloadAllNullIn",
+                BindingFlags.Public | BindingFlags.Static,
+                null,
+                new[] { typeof(object), typeof(string) },
+                null);
+        }
+
+        private static int RepairUrpSerializedShaders(UnityEngine.Object target, UnityEngine.Object postProcessDataAsset)
+        {
+            (string Key, string[] Shaders)[] fieldShaderMap = new[]
+            {
+                ("uberPost", new[] { "Hidden/Universal Render Pipeline/UberPost" }),
+                ("lutBuilderLdr", new[] { "Hidden/Universal Render Pipeline/LutBuilderLdr" }),
+                ("lutBuilderHdr", new[] { "Hidden/Universal Render Pipeline/LutBuilderHdr" }),
+                ("bloom", new[] { "Hidden/Universal Render Pipeline/Bloom" }),
+                ("finalPost", new[] { "Hidden/Universal Render Pipeline/FinalPost" }),
+                ("bokehDepthOfField", new[] { "Hidden/Universal Render Pipeline/BokehDepthOfField" }),
+                ("gaussianDepthOfField", new[] { "Hidden/Universal Render Pipeline/GaussianDepthOfField" }),
+                ("paniniProjection", new[] { "Hidden/Universal Render Pipeline/PaniniProjection" }),
+                ("stopNan", new[] { "Hidden/Universal Render Pipeline/StopNaN" }),
+                ("subpixelMorphologicalAntialiasing", new[] { "Hidden/Universal Render Pipeline/SubpixelMorphologicalAntialiasing" }),
+                ("temporalAntialiasing", new[] { "Hidden/Universal Render Pipeline/TemporalAA" }),
+                ("motionBlur", new[] { "Hidden/Universal Render Pipeline/CameraMotionBlur", "Hidden/Universal Render Pipeline/MotionBlur" }),
+                ("scalingSetup", new[] { "Hidden/Universal Render Pipeline/Scaling Setup" }),
+                ("easu", new[] { "Hidden/Universal Render Pipeline/Edge Adaptive Spatial Upsampling" }),
+                ("lensFlareDataDriven", new[] { "Hidden/Universal Render Pipeline/LensFlareDataDriven" }),
+                ("lensFlareScreenSpace", new[] { "Hidden/Universal Render Pipeline/ScreenSpaceLensFlare" }),
+                ("copyDepth", new[] { "Hidden/Universal Render Pipeline/CopyDepth" }),
+                ("copyColor", new[] { "Hidden/Universal Render Pipeline/Sampling" }),
+                ("sampling", new[] { "Hidden/Universal Render Pipeline/Sampling" }),
+                ("blitHDROverlay", new[] { "Hidden/Universal/BlitHDROverlay" }),
+                ("coreBlitColorAndDepth", new[] { "Hidden/Universal/CoreBlitColorAndDepth" }),
+                ("coreBlit", new[] { "Hidden/Universal/CoreBlit" }),
+                ("fallbackError", new[] { "Hidden/Universal Render Pipeline/FallbackError", "Hidden/Core/FallbackError" }),
+            };
+
+            var serialized = new SerializedObject(target);
+            SerializedProperty it = serialized.GetIterator();
+            int fixedCount = 0;
+            bool enterChildren = true;
+
+            while (it.Next(enterChildren))
+            {
+                enterChildren = it.depth <= 8;
+                if (it.propertyType != SerializedPropertyType.ObjectReference)
+                {
+                    continue;
+                }
+
+                bool isNullOrError = it.objectReferenceValue == null ||
+                                     (it.objectReferenceValue is Shader s &&
+                                      string.Equals(s.name, ErrorShaderName, StringComparison.Ordinal));
+                if (!isNullOrError)
+                {
+                    continue;
+                }
+
+                if (postProcessDataAsset != null &&
+                    it.name.IndexOf("postProcessData", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    it.objectReferenceValue = postProcessDataAsset;
+                    fixedCount++;
+                    continue;
+                }
+
+                if (it.type.IndexOf("Shader", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                foreach ((string key, string[] candidates) in fieldShaderMap)
+                {
+                    if (it.name.IndexOf(key, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    Shader replacement = null;
+                    foreach (string shaderName in candidates)
+                    {
+                        Shader candidate = Shader.Find(shaderName);
+                        if (candidate != null && !string.Equals(candidate.name, ErrorShaderName, StringComparison.Ordinal))
+                        {
+                            replacement = candidate;
+                            break;
+                        }
+                    }
+
+                    if (replacement != null)
+                    {
+                        it.objectReferenceValue = replacement;
+                        fixedCount++;
+                    }
+                    break;
+                }
+            }
+
+            if (fixedCount > 0)
+            {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            return fixedCount;
+        }
+
         private static void EnsureAlwaysIncludedShaders()
         {
             string[] requiredShaderNames = new[]
             {
                 "Hidden/VideoDecode",
                 "Hidden/VideoComposite",
+                "Hidden/Universal Render Pipeline/UberPost",
+                "Hidden/Universal Render Pipeline/LutBuilderLdr",
+                "Hidden/Universal Render Pipeline/LutBuilderHdr",
+                "Hidden/Universal Render Pipeline/Bloom",
+                "Hidden/Universal Render Pipeline/FinalPost",
+                "Hidden/Universal Render Pipeline/StopNaN",
+                "Hidden/Universal Render Pipeline/SubpixelMorphologicalAntialiasing",
+                "Hidden/Universal Render Pipeline/TemporalAA",
+                "Hidden/Universal Render Pipeline/BokehDepthOfField",
+                "Hidden/Universal Render Pipeline/GaussianDepthOfField",
+                "Hidden/Universal Render Pipeline/PaniniProjection",
+                "Hidden/Universal Render Pipeline/Scaling Setup",
+                "Hidden/Universal Render Pipeline/Edge Adaptive Spatial Upsampling",
+                "Hidden/Universal Render Pipeline/LensFlareDataDriven",
+                "Hidden/Universal Render Pipeline/ScreenSpaceLensFlare",
+                "Hidden/Universal Render Pipeline/CameraMotionVectors",
+                "Hidden/Universal Render Pipeline/CopyDepth",
+                "Hidden/Universal Render Pipeline/Sampling",
+                "Hidden/Universal/CoreBlit",
+                "Hidden/Universal/CoreBlitColorAndDepth",
+                "Hidden/Universal/BlitHDROverlay",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/BillboardWavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/WavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/Vertexlit",
@@ -492,7 +883,9 @@ namespace RecompCrushCorp.Editor
                 "UI/Default",
                 "Skybox/Procedural",
                 SkyboxShaderName,
-                "TextMeshPro/Distance Field"
+                "TextMeshPro/Distance Field",
+                "TextMeshPro/Mobile/Distance Field",
+                "Hidden/TextCore/Distance Field SSD"
             };
 
             UnityEngine.Object settings = GraphicsSettings.GetGraphicsSettings();
@@ -556,7 +949,26 @@ namespace RecompCrushCorp.Editor
                         continue;
                     }
 
+                    bool isFontAtlas = path.IndexOf("SDF", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       path.IndexOf("Font", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       importer.textureType == TextureImporterType.SingleChannel;
+
                     bool changed = false;
+                    if (isFontAtlas)
+                    {
+                        if (importer.streamingMipmaps)
+                        {
+                            importer.streamingMipmaps = false;
+                            changed = true;
+                        }
+                        if (changed)
+                        {
+                            EditorUtility.SetDirty(importer);
+                            importer.SaveAndReimport();
+                        }
+                        continue;
+                    }
+
                     if (!importer.streamingMipmaps)
                     {
                         importer.streamingMipmaps = true;
