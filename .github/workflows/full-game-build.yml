@@ -156,10 +156,13 @@ jobs:
             cargo install cargo-ndk --locked
             mkdir -p unity-project/Assets/Plugins/Android
             (cd native/crush_native && cargo ndk -t arm64-v8a -o ../../unity-project/Assets/Plugins/Android build --release)
+            (cd native/rflib_native && cargo ndk -t arm64-v8a -o ../../unity-project/Assets/Plugins/Android build --release)
           else
             cargo build --release --manifest-path native/crush_native/Cargo.toml
+            cargo build --release --manifest-path native/rflib_native/Cargo.toml
             mkdir -p unity-project/Assets/Plugins/x86_64
             cp native/crush_native/target/release/libcrush_native.so unity-project/Assets/Plugins/x86_64/
+            cp native/rflib_native/target/release/libRFLib_CNative_2018.so unity-project/Assets/Plugins/x86_64/
           fi
           mkdir -p unity-project/Assets/Scripts/Native unity-bridge/Editor unity-project/Assets/Editor
           cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/

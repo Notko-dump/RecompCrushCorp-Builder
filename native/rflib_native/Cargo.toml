@@ -1,0 +1,16 @@
+[package]
+name = "rflib_native"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room cross-platform Rust implementation of the RFLib_CNative_2018 ABI for Linux and Android"
+license = "MIT"
+
+[lib]
+name = "RFLib_CNative_2018"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"

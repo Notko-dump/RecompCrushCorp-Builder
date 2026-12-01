@@ -470,6 +470,10 @@ def patch_scripts(assets_dir: Path) -> None:
                 r"\1\n\t\t\t\tif (width < 640 || height < 480)\n\t\t\t\t{\n\t\t\t\t\twidth = Screen.currentResolution.width >= 640 ? Screen.currentResolution.width : 1280;\n\t\t\t\t\theight = Screen.currentResolution.height >= 480 ? Screen.currentResolution.height : 720;\n\t\t\t\t}",
                 updated,
             )
+            updated = updated.replace(
+                "ChangeResolution(Display.main.systemWidth, Display.main.systemHeight);",
+                "ChangeResolution(Screen.width >= 640 ? Screen.width : Display.main.systemWidth, Screen.height >= 480 ? Screen.height : Display.main.systemHeight);",
+            )
             updated = re.sub(
                 r"(public void SetPostProcessingVolume\(Volume volume\)\s*\{)",
                 r"\1\n\t\t\t\tif (volume == null || volume.profile == null)\n\t\t\t\t{\n\t\t\t\t\treturn;\n\t\t\t\t}",
@@ -488,6 +492,40 @@ def patch_scripts(assets_dir: Path) -> None:
             updated = updated.replace(
                 "userGUID.gameObject.SetActive(value: false);",
                 "if ((bool)userGUID) { userGUID.gameObject.SetActive(value: false); }",
+            )
+        elif cs_file.name == "ConsoleMain.cs":
+            updated = re.sub(
+                r"bool flag = \(imageDisplay\.enabled = false\);\s*bool enabled = \(rawImage\.enabled = flag\);\s*image\.enabled = enabled;\s*maskRevealedPosition = signalImageMask\.rectTransform\.anchoredPosition;",
+                "if ((bool)imageDisplay) imageDisplay.enabled = false;\n\t\t\tif ((bool)rawImage) rawImage.enabled = false;\n\t\t\tif ((bool)image) image.enabled = false;\n\t\t\tif ((bool)signalImageMask) maskRevealedPosition = signalImageMask.rectTransform.anchoredPosition;",
+                updated,
+            )
+        elif cs_file.name == "GiantessGaze.cs":
+            updated = re.sub(
+                r"(private void StoreShapeKeyIndices\(\)\s*\{)",
+                r"\1\n\t\t\tif (headMesh == null || eyesClosedShapeKeys == null) { return; }",
+                updated,
+            )
+        elif cs_file.name == "ProximityDialogue.cs":
+            updated = re.sub(
+                r"(private void FindYapShapeKeys\(\)\s*\{)",
+                r"\1\n\t\t\tif (!faceRend || !faceRend.sharedMesh) { return; }",
+                updated,
+            )
+        elif cs_file.name == "RASCALSkinnedMeshCollider.cs":
+            updated = re.sub(
+                r"(internal IEnumerable<bool> ProcessWeights\(\)\s*\{)",
+                r"\1\n\t\t\tif (!skinnedMesh || !skinnedMesh.sharedMesh || !skinnedMesh.sharedMesh.isReadable) { yield break; }",
+                updated,
+            )
+        elif cs_file.name == "PlayerManager.cs":
+            updated = updated.replace(
+                'playerSpawn = GameObject.Find("PlayerSpawn");',
+                'playerSpawn = GameObject.Find("PlayerSpawn") ?? new GameObject("PlayerSpawn");',
+            )
+        elif cs_file.name == "JsonDataService.cs":
+            updated = updated.replace(
+                "File.WriteAllText(text, JsonConvert.SerializeObject(text, Formatting.Indented));",
+                "File.WriteAllText(text, JsonConvert.SerializeObject(data, Formatting.Indented, jsonSerializerSettings));",
             )
         if updated != text:
             cs_file.write_text(updated, encoding="utf-8")
@@ -592,12 +630,14 @@ def merge_manifest(project_root: Path) -> None:
     print(json.dumps(data, indent=2))
 
 
-RUNTIME_INPUT_BOOTSTRAP_CS = """using System.Collections;
+RUNTIME_INPUT_BOOTSTRAP_CS = """using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -606,6 +646,8 @@ namespace RecompCrushCorp.Runtime
 \tpublic sealed class CrushRuntimeInputBootstrap : MonoBehaviour
 \t{
 \t\tprivate static CrushRuntimeInputBootstrap _instance;
+\t\tprivate readonly List<Camera> _throttledPreviewCameras = new List<Camera>();
+\t\tprivate int _previewFrameCounter;
 
 \t\t[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
 \t\tprivate static void Install()
@@ -619,6 +661,7 @@ namespace RecompCrushCorp.Runtime
 \t\t\tDontDestroyOnLoad(host);
 \t\t\t_instance = host.AddComponent<CrushRuntimeInputBootstrap>();
 \t\t\tSceneManager.sceneLoaded += _instance.OnSceneLoaded;
+\t\t\t_instance.ApplyGlobalPerformanceDefaults();
 \t\t\t_instance.ApplyFixes(SceneManager.GetActiveScene());
 \t\t}
 
@@ -631,21 +674,159 @@ namespace RecompCrushCorp.Runtime
 \t\t\t}
 \t\t}
 
-\t\tprivate void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+\t\tprivate void OnApplicationFocus(bool hasFocus)
 \t\t{
-\t\t\tApplyFixes(scene);
-\t\t\tStartCoroutine(DelayedTitleCheck(scene));
+\t\t\tif (!hasFocus)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\tstring sceneName = SceneManager.GetActiveScene().name;
+\t\t\tif (sceneName == "Title" || sceneName == "Boot")
+\t\t\t{
+\t\t\t\tCursor.lockState = CursorLockMode.None;
+\t\t\t\tCursor.visible = true;
+\t\t\t}
 \t\t}
 
-\t\tprivate IEnumerator DelayedTitleCheck(Scene scene)
+\t\tprivate void LateUpdate()
+\t\t{
+\t\t\tif (_throttledPreviewCameras.Count == 0)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\t_previewFrameCounter++;
+\t\t\tif (_previewFrameCounter % 5 != 0)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\tfor (int i = _throttledPreviewCameras.Count - 1; i >= 0; i--)
+\t\t\t{
+\t\t\t\tCamera cam = _throttledPreviewCameras[i];
+\t\t\t\tif (cam == null)
+\t\t\t\t{
+\t\t\t\t\t_throttledPreviewCameras.RemoveAt(i);
+\t\t\t\t\tcontinue;
+\t\t\t\t}
+
+\t\t\t\tif (cam.gameObject.activeInHierarchy && !cam.enabled && cam.targetTexture != null)
+\t\t\t\t{
+\t\t\t\t\tcam.Render();
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\tprivate void ApplyGlobalPerformanceDefaults()
+\t\t{
+\t\t\tQualitySettings.vSyncCount = 0;
+\t\t\tApplication.targetFrameRate = 60;
+\t\t\tQualitySettings.lodBias = 1.0f;
+\t\t\tQualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+\t\t\tQualitySettings.softParticles = false;
+\t\t\tQualitySettings.realtimeReflectionProbes = false;
+\t\t\tPhysics.defaultSolverIterations = 4;
+\t\t\tPhysics.defaultSolverVelocityIterations = 1;
+\t\t\tTime.maximumDeltaTime = 0.1f;
+\t\t}
+
+\t\tprivate void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+\t\t{
+\t\t\tApplyGlobalPerformanceDefaults();
+\t\t\tApplyScenePerformanceOptimization(scene);
+\t\t\tApplyFixes(scene);
+\t\t\tStartCoroutine(DelayedSceneCheck(scene));
+\t\t}
+
+\t\tprivate IEnumerator DelayedSceneCheck(Scene scene)
 \t\t{
 \t\t\tyield return new WaitForSecondsRealtime(0.5f);
+\t\t\tApplyScenePerformanceOptimization(scene);
 \t\t\tApplyFixes(scene);
-\t\t\tyield return new WaitForSecondsRealtime(3.5f);
+\t\t\tyield return new WaitForSecondsRealtime(2.5f);
 \t\t\tApplyFixes(scene);
 \t\t\tif (scene.name == "Title")
 \t\t\t{
 \t\t\t\tLogTitleUiDiagnostics();
+\t\t\t}
+\t\t}
+
+\t\tprivate void ApplyScenePerformanceOptimization(Scene scene)
+\t\t{
+\t\t\t_throttledPreviewCameras.Clear();
+
+\t\t\tforeach (Camera cam in FindObjectsByType<Camera>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (cam.farClipPlane > 50000f)
+\t\t\t\t{
+\t\t\t\t\tcam.farClipPlane = 50000f;
+\t\t\t\t}
+
+\t\t\t\tif (cam.targetTexture != null)
+\t\t\t\t{
+\t\t\t\t\tcam.allowMSAA = false;
+\t\t\t\t\tcam.allowHDR = false;
+\t\t\t\t\tRenderTexture rt = cam.targetTexture;
+\t\t\t\t\tif (rt.width > 512 || rt.height > 512)
+\t\t\t\t\t{
+\t\t\t\t\t\trt.Release();
+\t\t\t\t\t\trt.width = Mathf.Min(rt.width, 512);
+\t\t\t\t\t\trt.height = Mathf.Min(rt.height, 512);
+\t\t\t\t\t\trt.antiAliasing = 1;
+\t\t\t\t\t\trt.Create();
+\t\t\t\t\t}
+
+\t\t\t\t\tif (cam.name.IndexOf("Preview", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t    rt.name.IndexOf("Preview", StringComparison.OrdinalIgnoreCase) >= 0)
+\t\t\t\t\t{
+\t\t\t\t\t\tcam.enabled = false;
+\t\t\t\t\t\t_throttledPreviewCameras.Add(cam);
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tint disabledLightShadows = 0;
+\t\t\tforeach (Light lightComp in FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (lightComp.type != LightType.Directional && lightComp.shadows != LightShadows.None)
+\t\t\t\t{
+\t\t\t\t\tlightComp.shadows = LightShadows.None;
+\t\t\t\t\tdisabledLightShadows++;
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tint culledShadowCasters = 0;
+\t\t\tforeach (MeshRenderer mr in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (mr.shadowCastingMode != ShadowCastingMode.Off && mr.bounds.size.sqrMagnitude < 1.2f)
+\t\t\t\t{
+\t\t\t\t\tmr.shadowCastingMode = ShadowCastingMode.Off;
+\t\t\t\t\tculledShadowCasters++;
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tint disabledVfx = 0;
+\t\t\tType vfxType = Type.GetType("UnityEngine.VFX.VisualEffect, UnityEngine.VFXModule");
+\t\t\tif (vfxType != null)
+\t\t\t{
+\t\t\t\tforeach (UnityEngine.Object obj in FindObjectsByType(vfxType, FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t\t{
+\t\t\t\t\tif (obj is Behaviour behaviour && behaviour.enabled)
+\t\t\t\t\t{
+\t\t\t\t\t\tbehaviour.enabled = false;
+\t\t\t\t\t\tdisabledVfx++;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tif (disabledLightShadows > 0 || culledShadowCasters > 0 || disabledVfx > 0 || _throttledPreviewCameras.Count > 0)
+\t\t\t{
+\t\t\t\tDebug.Log("[RecompCrushCorp] Optimized scene " + scene.name +
+\t\t\t\t          ": lightShadowsDisabled=" + disabledLightShadows +
+\t\t\t\t          ", smallShadowCastersCulled=" + culledShadowCasters +
+\t\t\t\t          ", brokenVfxDisabled=" + disabledVfx +
+\t\t\t\t          ", throttledPreviewCams=" + _throttledPreviewCameras.Count);
 \t\t\t}
 \t\t}
 
@@ -675,11 +856,16 @@ namespace RecompCrushCorp.Runtime
 \t\t\t\tactiveEs = esObj.AddComponent<EventSystem>();
 \t\t\t}
 
+\t\t\tbool hasNewInputDevices = InputSystem.devices.Count > 0;
 \t\t\tforeach (BaseInputModule mod in activeEs.GetComponents<BaseInputModule>())
 \t\t\t{
-\t\t\t\tif (mod is StandaloneInputModule || mod.GetType().Name == "XRUIInputModule")
+\t\t\t\tif (mod.GetType().Name == "XRUIInputModule")
 \t\t\t\t{
 \t\t\t\t\tmod.enabled = false;
+\t\t\t\t}
+\t\t\t\telse if (mod is StandaloneInputModule)
+\t\t\t\t{
+\t\t\t\t\tmod.enabled = !hasNewInputDevices;
 \t\t\t\t}
 \t\t\t}
 
@@ -689,22 +875,37 @@ namespace RecompCrushCorp.Runtime
 \t\t\t\tuiMod = activeEs.gameObject.AddComponent<InputSystemUIInputModule>();
 \t\t\t}
 
-\t\t\tbool missingActions = uiMod.actionsAsset == null ||
-\t\t\t                      uiMod.point == null || uiMod.point.action == null ||
-\t\t\t                      uiMod.leftClick == null || uiMod.leftClick.action == null;
-\t\t\tif (missingActions)
+\t\t\tif (hasNewInputDevices)
 \t\t\t{
-\t\t\t\tuiMod.actionsAsset = null;
-\t\t\t\tuiMod.AssignDefaultActions();
-\t\t\t\tDebug.Log("[RecompCrushCorp] Assigned default UI input actions on " + activeEs.name);
-\t\t\t}
+\t\t\t\tbool missingActions = uiMod.actionsAsset == null ||
+\t\t\t\t                      uiMod.point == null || uiMod.point.action == null || uiMod.point.action.bindings.Count == 0 ||
+\t\t\t\t                      uiMod.leftClick == null || uiMod.leftClick.action == null || uiMod.leftClick.action.bindings.Count == 0 ||
+\t\t\t\t                      uiMod.submit == null || uiMod.submit.action == null || uiMod.submit.action.bindings.Count == 0;
+\t\t\t\tif (missingActions)
+\t\t\t\t{
+\t\t\t\t\tuiMod.actionsAsset = null;
+\t\t\t\t\tuiMod.AssignDefaultActions();
+\t\t\t\t\tDebug.Log("[RecompCrushCorp] Assigned default UI input actions on " + activeEs.name);
+\t\t\t\t}
 
-\t\t\tif (uiMod.actionsAsset != null)
-\t\t\t{
-\t\t\t\tuiMod.actionsAsset.Enable();
+\t\t\t\tif (uiMod.actionsAsset != null)
+\t\t\t\t{
+\t\t\t\t\tuiMod.actionsAsset.Enable();
+\t\t\t\t}
+\t\t\t\tuiMod.enabled = false;
+\t\t\t\tuiMod.enabled = true;
 \t\t\t}
-\t\t\tuiMod.enabled = false;
-\t\t\tuiMod.enabled = true;
+\t\t\telse
+\t\t\t{
+\t\t\t\tuiMod.enabled = false;
+\t\t\t\tStandaloneInputModule legacyMod = activeEs.GetComponent<StandaloneInputModule>();
+\t\t\t\tif (legacyMod == null)
+\t\t\t\t{
+\t\t\t\t\tlegacyMod = activeEs.gameObject.AddComponent<StandaloneInputModule>();
+\t\t\t\t}
+\t\t\t\tlegacyMod.enabled = true;
+\t\t\t\tDebug.LogWarning("[RecompCrushCorp] No InputSystem devices detected; enabled StandaloneInputModule fallback.");
+\t\t\t}
 
 \t\t\tforeach (Canvas canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
 \t\t\t{
@@ -719,22 +920,40 @@ namespace RecompCrushCorp.Runtime
 \t\t\tforeach (CanvasGroup cg in FindObjectsByType<CanvasGroup>(FindObjectsInactive.Include, FindObjectsSortMode.None))
 \t\t\t{
 \t\t\t\tif (cg.alpha <= 0.05f && cg.blocksRaycasts &&
-\t\t\t\t    (cg.name.IndexOf("Loading", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t     cg.name.IndexOf("Fade", System.StringComparison.OrdinalIgnoreCase) >= 0))
+\t\t\t\t    (cg.name.IndexOf("Loading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t     cg.name.IndexOf("Fade", StringComparison.OrdinalIgnoreCase) >= 0))
 \t\t\t\t{
 \t\t\t\t\tcg.blocksRaycasts = false;
 \t\t\t\t\tcg.interactable = false;
 \t\t\t\t}
 \t\t\t}
 
-\t\t\tif (scene.name == "Title" && activeEs.currentSelectedGameObject == null)
+\t\t\tif (scene.name == "Title")
 \t\t\t{
-\t\t\t\tforeach (Button btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t\tGameObject currentSel = activeEs.currentSelectedGameObject;
+\t\t\t\tbool badSelection = currentSel == null || currentSel.GetComponent<Button>() == null;
+\t\t\t\tif (badSelection)
 \t\t\t\t{
-\t\t\t\t\tif (btn.IsInteractable() && btn.gameObject.activeInHierarchy)
+\t\t\t\t\tButton preferred = null;
+\t\t\t\t\tforeach (Button btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
 \t\t\t\t\t{
-\t\t\t\t\t\tactiveEs.SetSelectedGameObject(btn.gameObject);
-\t\t\t\t\t\tbreak;
+\t\t\t\t\t\tif (!btn.IsInteractable() || !btn.gameObject.activeInHierarchy)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tcontinue;
+\t\t\t\t\t\t}
+\t\t\t\t\t\tif (btn.name.IndexOf("NewGame", StringComparison.OrdinalIgnoreCase) >= 0)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tpreferred = btn;
+\t\t\t\t\t\t\tbreak;
+\t\t\t\t\t\t}
+\t\t\t\t\t\tif (preferred == null)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tpreferred = btn;
+\t\t\t\t\t\t}
+\t\t\t\t\t}
+\t\t\t\t\tif (preferred != null)
+\t\t\t\t\t{
+\t\t\t\t\t\tactiveEs.SetSelectedGameObject(preferred.gameObject);
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
@@ -746,38 +965,25 @@ namespace RecompCrushCorp.Runtime
 \t\t\tInputSystemUIInputModule ui = es != null ? es.GetComponent<InputSystemUIInputModule>() : null;
 \t\t\tbool pointOk = ui != null && ui.point != null && ui.point.action != null && ui.point.action.enabled;
 \t\t\tbool clickOk = ui != null && ui.leftClick != null && ui.leftClick.action != null && ui.leftClick.action.enabled;
+\t\t\tint pointControls = (ui != null && ui.point != null && ui.point.action != null) ? ui.point.action.controls.Count : 0;
+\t\t\tint clickControls = (ui != null && ui.leftClick != null && ui.leftClick.action != null) ? ui.leftClick.action.controls.Count : 0;
+\t\t\tvar devNames = new List<string>();
+\t\t\tforeach (InputDevice d in InputSystem.devices)
+\t\t\t{
+\t\t\t\tdevNames.Add(d.layout + ":" + d.name);
+\t\t\t}
 \t\t\tDebug.Log(
 \t\t\t\t"[RecompCrushCorp] UI Ready Check: es=" + (es != null ? es.name : "null") +
 \t\t\t\t", module=" + (es != null && es.currentInputModule != null ? es.currentInputModule.GetType().Name : "null") +
-\t\t\t\t", pointOk=" + pointOk +
-\t\t\t\t", clickOk=" + clickOk +
+\t\t\t\t", devices=" + InputSystem.devices.Count + "[" + string.Join(",", devNames) + "]" +
 \t\t\t\t", mousePresent=" + (Mouse.current != null) +
+\t\t\t\t", keyboardPresent=" + (Keyboard.current != null) +
+\t\t\t\t", pointOk=" + pointOk + "(ctrl=" + pointControls + ")" +
+\t\t\t\t", clickOk=" + clickOk + "(ctrl=" + clickControls + ")" +
+\t\t\t\t", selected=" + (es != null && es.currentSelectedGameObject != null ? es.currentSelectedGameObject.name : "null") +
 \t\t\t\t", lock=" + Cursor.lockState +
-\t\t\t\t", visible=" + Cursor.visible);
-
-\t\t\tif (es == null)
-\t\t\t{
-\t\t\t\treturn;
-\t\t\t}
-
-\t\t\tint logged = 0;
-\t\t\tforeach (Button btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-\t\t\t{
-\t\t\t\tif (!btn.gameObject.activeInHierarchy || logged >= 6)
-\t\t\t\t{
-\t\t\t\t\tcontinue;
-\t\t\t\t}
-
-\t\t\t\tCanvas canvas = btn.GetComponentInParent<Canvas>();
-\t\t\t\tCamera cam = (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay) ? canvas.worldCamera : null;
-\t\t\t\tVector2 screenPos = RectTransformUtility.WorldToScreenPoint(cam, btn.transform.position);
-\t\t\t\tvar ped = new PointerEventData(es) { position = screenPos };
-\t\t\t\tvar hits = new List<RaycastResult>();
-\t\t\t\tes.RaycastAll(ped, hits);
-\t\t\t\tstring topHit = hits.Count > 0 ? hits[0].gameObject.name : "none";
-\t\t\t\tDebug.Log("[RecompCrushCorp] Button " + btn.name + " interactable=" + btn.interactable + " topHit=" + topHit);
-\t\t\t\tlogged++;
-\t\t\t}
+\t\t\t\t", visible=" + Cursor.visible +
+\t\t\t\t", quality=" + QualitySettings.GetQualityLevel());
 \t\t}
 \t}
 }
@@ -791,16 +997,34 @@ def write_runtime_input_bootstrap(assets_dir: Path) -> None:
     print(f"Wrote runtime UI input bootstrap: {target}")
 
 
+def _set_or_insert_player_setting(content: str, key: str, value: str) -> str:
+    pattern = re.compile(rf"^([ \t]*{re.escape(key)}:[ \t]*).*$", re.MULTILINE)
+    if pattern.search(content):
+        return pattern.sub(rf"\g<1>{value}", content, count=1)
+    header = re.search(r"^PlayerSettings:\s*\r?\n", content, re.MULTILINE)
+    if header:
+        insert_pos = header.end()
+        return content[:insert_pos] + f"  {key}: {value}\n" + content[insert_pos:]
+    return content + f"\n  {key}: {value}\n"
+
+
 def enable_unsafe_compilation(project_root: Path, assets_dir: Path) -> None:
     (assets_dir / "csc.rsp").write_text("-unsafe\n", encoding="utf-8")
     ps_path = project_root / "ProjectSettings" / "ProjectSettings.asset"
     if ps_path.exists():
         content = ps_path.read_text(encoding="utf-8", errors="replace")
-        updated = re.sub(r"(allowUnsafeCode:\s*)0", r"\g<1>1", content)
-        updated = re.sub(r"(activeInputHandler:\s*)\d+", r"\g<1>2", updated)
+        updated = _set_or_insert_player_setting(content, "allowUnsafeCode", "1")
+        updated = _set_or_insert_player_setting(updated, "activeInputHandler", "2")
+        updated = _set_or_insert_player_setting(updated, "enableNativePlatformBackendsForNewInputSystem", "1")
+        updated = _set_or_insert_player_setting(updated, "disableOldInputManagerSupport", "0")
         if updated != content:
             ps_path.write_text(updated, encoding="utf-8")
-            print("Enabled allowUnsafeCode and activeInputHandler=2 in ProjectSettings.asset")
+            print(
+                "Patched ProjectSettings.asset: allowUnsafeCode=1, activeInputHandler=2, "
+                "enableNativePlatformBackendsForNewInputSystem=1, disableOldInputManagerSupport=0"
+            )
+        else:
+            print("ProjectSettings.asset already had allowUnsafeCode=1 and activeInputHandler=2")
     print("Configured Assets/csc.rsp with -unsafe")
 
 

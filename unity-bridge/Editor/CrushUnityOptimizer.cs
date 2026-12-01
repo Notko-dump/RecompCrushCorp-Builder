@@ -81,6 +81,7 @@ namespace RecompCrushCorp.Editor
 
         public static ValidationSummary ValidateProjectAssets()
         {
+            EnsureInputSystemEnabled();
             EnsureTmpShadersExtracted();
 
             Shader lilToonShader = Shader.Find("lilToon");
@@ -161,6 +162,17 @@ namespace RecompCrushCorp.Editor
                     Debug.LogWarning("[RecompCrushCorp] Hidden/dummy shader '" + mat.shader.name + "' on " + path);
                 }
 
+                if (mat.shader != null &&
+                    !mat.enableInstancing &&
+                    (string.Equals(mat.shader.name, "Universal Render Pipeline/Lit", StringComparison.Ordinal) ||
+                     string.Equals(mat.shader.name, "Universal Render Pipeline/Simple Lit", StringComparison.Ordinal) ||
+                     string.Equals(mat.shader.name, "Universal Render Pipeline/Unlit", StringComparison.Ordinal)))
+                {
+                    mat.enableInstancing = true;
+                    EditorUtility.SetDirty(mat);
+                    repairedMaterials++;
+                }
+
                 scanned++;
                 if (scanned % 150 == 0)
                 {
@@ -169,6 +181,7 @@ namespace RecompCrushCorp.Editor
             }
 
             EnsureUrpPostProcessAssets();
+            OptimizeUrpQualitySettings();
             EnsureAlwaysIncludedShaders();
 
             if (repairedMaterials > 0)
@@ -686,6 +699,7 @@ namespace RecompCrushCorp.Editor
                 }
 
                 int fixedOnTarget = RepairUrpSerializedShaders(target, postProcessDataAsset);
+                fixedOnTarget += DisableBrokenLatticeFeatures(target);
                 if (fixedOnTarget > 0)
                 {
                     EditorUtility.SetDirty(target);
@@ -702,6 +716,321 @@ namespace RecompCrushCorp.Editor
             Debug.Log("[RecompCrushCorp] URP resource repair: targets=" + targets.Count +
                       ", dirtyTargets=" + dirtyTargets +
                       ", repairedRefs=" + repairedRefs);
+        }
+
+        private static void EnsureInputSystemEnabled()
+        {
+            UnityEngine.Object[] assets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/ProjectSettings.asset");
+            if (assets == null || assets.Length == 0 || assets[0] == null)
+            {
+                Debug.LogWarning("[RecompCrushCorp] Could not load ProjectSettings/ProjectSettings.asset to verify input handler.");
+                return;
+            }
+
+            var serialized = new SerializedObject(assets[0]);
+            bool dirty = false;
+            int activeHandlerBefore = -1;
+            int activeHandlerAfter = -1;
+
+            SerializedProperty activeProp = serialized.FindProperty("activeInputHandler");
+            if (activeProp != null)
+            {
+                activeHandlerBefore = activeProp.intValue;
+                if (activeProp.intValue != 2)
+                {
+                    activeProp.intValue = 2;
+                    dirty = true;
+                }
+                activeHandlerAfter = activeProp.intValue;
+            }
+
+            SerializedProperty nativeProp = serialized.FindProperty("enableNativePlatformBackendsForNewInputSystem");
+            if (nativeProp != null)
+            {
+                if (nativeProp.propertyType == SerializedPropertyType.Boolean && !nativeProp.boolValue)
+                {
+                    nativeProp.boolValue = true;
+                    dirty = true;
+                }
+                else if (nativeProp.propertyType == SerializedPropertyType.Integer && nativeProp.intValue != 1)
+                {
+                    nativeProp.intValue = 1;
+                    dirty = true;
+                }
+            }
+
+            SerializedProperty disableOldProp = serialized.FindProperty("disableOldInputManagerSupport");
+            if (disableOldProp != null)
+            {
+                if (disableOldProp.propertyType == SerializedPropertyType.Boolean && disableOldProp.boolValue)
+                {
+                    disableOldProp.boolValue = false;
+                    dirty = true;
+                }
+                else if (disableOldProp.propertyType == SerializedPropertyType.Integer && disableOldProp.intValue != 0)
+                {
+                    disableOldProp.intValue = 0;
+                    dirty = true;
+                }
+            }
+
+            if (dirty)
+            {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(assets[0]);
+                AssetDatabase.SaveAssets();
+            }
+
+            Debug.Log("[RecompCrushCorp] PlayerSettings input handler verified: activeInputHandler=" +
+                      activeHandlerBefore + "->" + activeHandlerAfter +
+                      ", nativePropFound=" + (nativeProp != null) +
+                      ", disableOldPropFound=" + (disableOldProp != null) +
+                      ", dirty=" + dirty);
+        }
+
+        private static int DisableBrokenLatticeFeatures(UnityEngine.Object target)
+        {
+            if (target == null)
+            {
+                return 0;
+            }
+
+            var serialized = new SerializedObject(target);
+            SerializedProperty features = serialized.FindProperty("m_RendererFeatures");
+            if (features == null || !features.isArray)
+            {
+                return 0;
+            }
+
+            int disabled = 0;
+            for (int i = 0; i < features.arraySize; i++)
+            {
+                UnityEngine.Object featureObj = features.GetArrayElementAtIndex(i).objectReferenceValue;
+                if (featureObj == null)
+                {
+                    continue;
+                }
+
+                string typeName = featureObj.GetType().FullName ?? string.Empty;
+                if (typeName.IndexOf("LatticeFeature", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                var featureSer = new SerializedObject(featureObj);
+                SerializedProperty activeProp = featureSer.FindProperty("m_Active");
+                if (activeProp != null && activeProp.boolValue)
+                {
+                    activeProp.boolValue = false;
+                    featureSer.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(featureObj);
+                    disabled++;
+                    Debug.Log("[RecompCrushCorp] Disabled broken LatticeFeature on " + target.name + " (prevents 0-kernel ComputeShader exception).");
+                }
+            }
+
+            return disabled;
+        }
+
+        private static void OptimizeUrpQualitySettings()
+        {
+            bool isAndroid = EditorUserBuildSettings.activeBuildTarget == BuildTarget.Android;
+            int[] shadowResByTier = isAndroid
+                ? new[] { 512, 512, 1024, 1024, 1024, 1024 }
+                : new[] { 512, 1024, 1024, 2048, 2048, 2048 };
+            int[] cascadesByTier = isAndroid
+                ? new[] { 1, 1, 1, 2, 2, 2 }
+                : new[] { 1, 1, 2, 2, 2, 4 };
+            float[] shadowDistByTier = isAndroid
+                ? new[] { 60f, 80f, 110f, 140f, 180f, 220f }
+                : new[] { 80f, 120f, 160f, 240f, 320f, 450f };
+            float[] renderScaleByTier = isAndroid
+                ? new[] { 0.65f, 0.75f, 0.80f, 0.85f, 0.90f, 1.0f }
+                : new[] { 0.75f, 0.80f, 0.85f, 0.95f, 1.0f, 1.0f };
+            int[] msaaByTier = isAndroid
+                ? new[] { 1, 1, 1, 1, 1, 2 }
+                : new[] { 1, 1, 1, 1, 2, 2 };
+            bool[] hdrByTier = isAndroid
+                ? new[] { false, false, false, false, false, false }
+                : new[] { false, false, false, false, true, true };
+            int[] addLightsByTier = new[] { 2, 2, 4, 4, 6, 8 };
+
+            int tunedPipelines = 0;
+            int levelCount = QualitySettings.names != null ? QualitySettings.names.Length : 0;
+            for (int q = 0; q < levelCount; q++)
+            {
+                RenderPipelineAsset rp = QualitySettings.GetRenderPipelineAssetAt(q);
+                if (rp == null)
+                {
+                    continue;
+                }
+
+                int tier = Mathf.Clamp(q, 0, shadowResByTier.Length - 1);
+                var ser = new SerializedObject(rp);
+                bool dirty = false;
+
+                dirty |= SetIntProp(ser, "m_MainLightShadowmapResolution", shadowResByTier[tier]);
+                dirty |= SetIntProp(ser, "m_AdditionalLightsShadowmapResolution", 512);
+                dirty |= SetIntProp(ser, "m_ShadowCascadeCount", cascadesByTier[tier]);
+                dirty |= SetFloatProp(ser, "m_ShadowDistance", shadowDistByTier[tier]);
+                dirty |= SetFloatProp(ser, "m_RenderScale", renderScaleByTier[tier]);
+                dirty |= SetIntProp(ser, "m_MSAA", msaaByTier[tier]);
+                dirty |= SetBoolProp(ser, "m_SupportsHDR", hdrByTier[tier]);
+                dirty |= SetIntProp(ser, "m_AdditionalLightsPerObjectLimit", addLightsByTier[tier]);
+                dirty |= SetBoolProp(ser, "m_UseSRPBatcher", true);
+
+                if (dirty)
+                {
+                    ser.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(rp);
+                    tunedPipelines++;
+                }
+            }
+
+            UnityEngine.Object[] qualityAssets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset");
+            int tunedLevels = 0;
+            if (qualityAssets != null && qualityAssets.Length > 0 && qualityAssets[0] != null)
+            {
+                var qSer = new SerializedObject(qualityAssets[0]);
+                bool qDirty = false;
+                int targetDefaultLevel = isAndroid ? 1 : 2;
+                SerializedProperty curProp = qSer.FindProperty("m_CurrentQuality");
+                if (curProp != null && levelCount > targetDefaultLevel && curProp.intValue != targetDefaultLevel)
+                {
+                    curProp.intValue = targetDefaultLevel;
+                    qDirty = true;
+                }
+
+                SerializedProperty perPlatform = qSer.FindProperty("m_PerPlatformDefaultQuality");
+                if (perPlatform != null && perPlatform.isArray)
+                {
+                    for (int i = 0; i < perPlatform.arraySize; i++)
+                    {
+                        SerializedProperty entry = perPlatform.GetArrayElementAtIndex(i);
+                        SerializedProperty keyProp = entry.FindPropertyRelative("first");
+                        SerializedProperty valProp = entry.FindPropertyRelative("second");
+                        if (keyProp != null && valProp != null &&
+                            (string.Equals(keyProp.stringValue, "Standalone", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(keyProp.stringValue, "Android", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            int platLevel = string.Equals(keyProp.stringValue, "Android", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+                            if (levelCount > platLevel && valProp.intValue != platLevel)
+                            {
+                                valProp.intValue = platLevel;
+                                qDirty = true;
+                            }
+                        }
+                    }
+                }
+
+                if (levelCount > targetDefaultLevel && QualitySettings.GetQualityLevel() != targetDefaultLevel)
+                {
+                    QualitySettings.SetQualityLevel(targetDefaultLevel, false);
+                }
+
+                SerializedProperty levels = qSer.FindProperty("m_QualitySettings");
+                if (levels != null && levels.isArray)
+                {
+                    for (int i = 0; i < levels.arraySize; i++)
+                    {
+                        SerializedProperty lvl = levels.GetArrayElementAtIndex(i);
+                        qDirty |= SetIntProp(lvl, "vSyncCount", 0);
+                        qDirty |= SetBoolProp(lvl, "softParticles", false);
+                        qDirty |= SetBoolProp(lvl, "realtimeReflectionProbes", false);
+                        qDirty |= SetIntProp(lvl, "anisotropicTextures", 1);
+                        float targetLod = i <= 1 ? 0.8f : (i == 2 ? 1.0f : 1.2f);
+                        qDirty |= SetFloatProp(lvl, "lodBias", targetLod);
+                        int mipLimit = (isAndroid || i <= 1) ? 1 : 0;
+                        qDirty |= SetIntProp(lvl, "globalTextureMipmapLimit", mipLimit);
+                        tunedLevels++;
+                    }
+                }
+
+                if (qDirty)
+                {
+                    qSer.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(qualityAssets[0]);
+                }
+            }
+
+            if (tunedPipelines > 0 || tunedLevels > 0)
+            {
+                AssetDatabase.SaveAssets();
+            }
+
+            Debug.Log("[RecompCrushCorp] Optimized URP & QualitySettings: pipelines=" + tunedPipelines +
+                      ", qualityLevels=" + tunedLevels +
+                      ", defaultTier=" + (isAndroid ? 1 : 2));
+        }
+
+        private static bool SetIntProp(SerializedObject ser, string name, int value)
+        {
+            SerializedProperty prop = ser.FindProperty(name);
+            if (prop != null &&
+                (prop.propertyType == SerializedPropertyType.Integer || prop.propertyType == SerializedPropertyType.Enum) &&
+                prop.intValue != value)
+            {
+                prop.intValue = value;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SetIntProp(SerializedProperty parent, string name, int value)
+        {
+            SerializedProperty prop = parent.FindPropertyRelative(name);
+            if (prop != null &&
+                (prop.propertyType == SerializedPropertyType.Integer || prop.propertyType == SerializedPropertyType.Enum) &&
+                prop.intValue != value)
+            {
+                prop.intValue = value;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SetFloatProp(SerializedObject ser, string name, float value)
+        {
+            SerializedProperty prop = ser.FindProperty(name);
+            if (prop != null && prop.propertyType == SerializedPropertyType.Float && Math.Abs(prop.floatValue - value) > 0.001f)
+            {
+                prop.floatValue = value;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SetFloatProp(SerializedProperty parent, string name, float value)
+        {
+            SerializedProperty prop = parent.FindPropertyRelative(name);
+            if (prop != null && prop.propertyType == SerializedPropertyType.Float && Math.Abs(prop.floatValue - value) > 0.001f)
+            {
+                prop.floatValue = value;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SetBoolProp(SerializedObject ser, string name, bool value)
+        {
+            SerializedProperty prop = ser.FindProperty(name);
+            if (prop != null && prop.propertyType == SerializedPropertyType.Boolean && prop.boolValue != value)
+            {
+                prop.boolValue = value;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SetBoolProp(SerializedProperty parent, string name, bool value)
+        {
+            SerializedProperty prop = parent.FindPropertyRelative(name);
+            if (prop != null && prop.propertyType == SerializedPropertyType.Boolean && prop.boolValue != value)
+            {
+                prop.boolValue = value;
+                return true;
+            }
+            return false;
         }
 
         private static void TryAddGlobalRenderPipelineSettings(HashSet<UnityEngine.Object> targets)
@@ -796,19 +1125,22 @@ namespace RecompCrushCorp.Editor
                     continue;
                 }
 
+                if (postProcessDataAsset != null &&
+                    it.name.IndexOf("postProcessData", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (it.objectReferenceValue != postProcessDataAsset)
+                    {
+                        it.objectReferenceValue = postProcessDataAsset;
+                        fixedCount++;
+                    }
+                    continue;
+                }
+
                 bool isNullOrError = it.objectReferenceValue == null ||
                                      (it.objectReferenceValue is Shader s &&
                                       string.Equals(s.name, ErrorShaderName, StringComparison.Ordinal));
                 if (!isNullOrError)
                 {
-                    continue;
-                }
-
-                if (postProcessDataAsset != null &&
-                    it.name.IndexOf("postProcessData", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    it.objectReferenceValue = postProcessDataAsset;
-                    fixedCount++;
                     continue;
                 }
 
@@ -879,6 +1211,7 @@ namespace RecompCrushCorp.Editor
                 "Hidden/Universal/CoreBlit",
                 "Hidden/Universal/CoreBlitColorAndDepth",
                 "Hidden/Universal/BlitHDROverlay",
+                "Hidden/Universal Render Pipeline/FallbackError",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/BillboardWavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/WavingDoublePass",
                 "Hidden/TerrainEngine/Details/UniversalPipeline/Vertexlit",
