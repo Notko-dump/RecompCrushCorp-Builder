@@ -6,8 +6,10 @@ using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 using Debug = UnityEngine.Debug;
 
 namespace RecompCrushCorp.Editor
@@ -113,6 +115,12 @@ namespace RecompCrushCorp.Editor
                 }
 
                 string origShaderName = ResolveOriginalShaderName(path, mat, dummyShaderMap);
+                bool isLilToon = (!string.IsNullOrEmpty(origShaderName) &&
+                                  (origShaderName.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   origShaderName.StartsWith("_lil/", StringComparison.OrdinalIgnoreCase))) ||
+                                 mat.HasProperty("_lilToonVersion") ||
+                                 mat.HasProperty("_ShadowBorder");
+
                 bool isRetainedCustomDummy = !string.IsNullOrEmpty(origShaderName) &&
                                              !string.Equals(origShaderName, SkyboxShaderName, StringComparison.OrdinalIgnoreCase) &&
                                              mat.shader != null &&
@@ -124,10 +132,21 @@ namespace RecompCrushCorp.Editor
                                             (mat.shader.name.IndexOf("TextMeshPro", StringComparison.OrdinalIgnoreCase) < 0 &&
                                              mat.shader.name.IndexOf("TextCore", StringComparison.OrdinalIgnoreCase) < 0));
 
+                bool isWrongLilToonCutout = isLilToon &&
+                                            mat.shader != null &&
+                                            string.Equals(mat.shader.name, "Hidden/lilToonCutout", StringComparison.Ordinal) &&
+                                            !string.IsNullOrEmpty(origShaderName) &&
+                                            origShaderName.IndexOf("Cutout", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                            mat.renderQueue <= 2450;
+
+                bool isUnsupportedShader = mat.shader != null && !mat.shader.isSupported;
+
                 bool needsRepair = mat.shader == null ||
                                    string.Equals(mat.shader.name, ErrorShaderName, StringComparison.Ordinal) ||
                                    isRetainedCustomDummy ||
-                                   isBrokenSdfMaterial;
+                                   isBrokenSdfMaterial ||
+                                   isWrongLilToonCutout ||
+                                   isUnsupportedShader;
 
                 if (needsRepair)
                 {
@@ -135,6 +154,7 @@ namespace RecompCrushCorp.Editor
                         mat,
                         path,
                         origShaderName,
+                        isLilToon,
                         lilToonShader,
                         lilToonCutoutShader,
                         lilToonTransparentShader,
@@ -180,6 +200,9 @@ namespace RecompCrushCorp.Editor
                 }
             }
 
+            RepairTmpFontMaterials(tmpSdfShader);
+            EnsureDialogueSpriteSetsInResources();
+            SanitizeBrokenSubScenes();
             EnsureUrpPostProcessAssets();
             OptimizeUrpQualitySettings();
             EnsureAlwaysIncludedShaders();
@@ -257,6 +280,7 @@ namespace RecompCrushCorp.Editor
             Material mat,
             string path,
             string origShaderName,
+            bool isLilToon,
             Shader lilToonShader,
             Shader lilToonCutoutShader,
             Shader lilToonTransparentShader,
@@ -278,12 +302,13 @@ namespace RecompCrushCorp.Editor
             bool hasCutoffProp = mat.HasProperty("_Cutoff");
             int oldQueue = mat.renderQueue;
 
-            bool isCutout = IsCutoutMaterial(path, mat.name, origShaderName, hasCutoffProp, cutoff, oldQueue);
-            bool isTransparent = !isCutout && IsTransparentMaterial(path, mat.name, origShaderName, oldQueue);
+            bool isCutout = IsCutoutMaterial(path, mat.name, origShaderName, isLilToon, hasCutoffProp, cutoff, oldQueue);
+            bool isTransparent = !isCutout && IsTransparentMaterial(path, mat.name, origShaderName, isLilToon, oldQueue);
 
             Shader fallback = ChooseFallbackShader(
                 mat,
                 origShaderName,
+                isLilToon,
                 isCutout,
                 isTransparent,
                 lilToonShader,
@@ -325,7 +350,20 @@ namespace RecompCrushCorp.Editor
                 mat.EnableKeyword("_EMISSION");
             }
 
-            if (isCutout && fallback == urpLitShader || isCutout && fallback == urpUnlitShader)
+            if (isLilToon && !isCutout && !isTransparent)
+            {
+                if (mat.HasProperty("_TransparentMode") && mat.GetFloat("_TransparentMode") > 0f &&
+                    mat.HasProperty("_Cutoff"))
+                {
+                    mat.SetFloat("_TransparentMode", 0f);
+                }
+                if (mat.renderQueue >= 2400)
+                {
+                    mat.renderQueue = (int)RenderQueue.Geometry;
+                    mat.SetOverrideTag("RenderType", "Opaque");
+                }
+            }
+            else if (isCutout && (fallback == urpLitShader || fallback == urpUnlitShader))
             {
                 if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 0f);
                 if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 1f);
@@ -335,7 +373,7 @@ namespace RecompCrushCorp.Editor
                 mat.SetOverrideTag("RenderType", "TransparentCutout");
                 mat.renderQueue = (int)RenderQueue.AlphaTest;
             }
-            else if (isTransparent && (fallback == urpLitShader || fallback == urpUnlitShader))
+            else if (isTransparent && !isLilToon && (fallback == urpLitShader || fallback == urpUnlitShader))
             {
                 if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
                 if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
@@ -345,6 +383,27 @@ namespace RecompCrushCorp.Editor
                 mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
                 mat.SetOverrideTag("RenderType", "Transparent");
                 mat.renderQueue = (int)RenderQueue.Transparent;
+
+                bool isWater = (!string.IsNullOrEmpty(origShaderName) &&
+                                origShaderName.IndexOf("WaterShader", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                               string.Equals(mat.name, "Water_mat_01", StringComparison.OrdinalIgnoreCase);
+                if (isWater && mainTex == null)
+                {
+                    var waterColor = new Color(0.06f, 0.24f, 0.42f, 0.82f);
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", waterColor);
+                    if (mat.HasProperty("_Color")) mat.SetColor("_Color", waterColor);
+                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.85f);
+                    if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.05f);
+                }
+                else if (mat.name.IndexOf("Glass", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                         mainTex == null &&
+                         baseColor.a > 0.35f)
+                {
+                    var glassColor = new Color(baseColor.r, baseColor.g, baseColor.b, 0.18f);
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", glassColor);
+                    if (mat.HasProperty("_Color")) mat.SetColor("_Color", glassColor);
+                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.9f);
+                }
             }
 
             return true;
@@ -370,10 +429,20 @@ namespace RecompCrushCorp.Editor
             string path,
             string matName,
             string origShaderName,
+            bool isLilToon,
             bool hasCutoffProp,
             float cutoff,
             int renderQueue)
         {
+            if (isLilToon)
+            {
+                if (!string.IsNullOrEmpty(origShaderName) &&
+                    origShaderName.IndexOf("Cutout", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+                return renderQueue >= 2400 && renderQueue <= 2600;
+            }
             if (hasCutoffProp && cutoff > 0.01f)
             {
                 return true;
@@ -404,8 +473,18 @@ namespace RecompCrushCorp.Editor
             string path,
             string matName,
             string origShaderName,
+            bool isLilToon,
             int renderQueue)
         {
+            if (isLilToon)
+            {
+                if (!string.IsNullOrEmpty(origShaderName) &&
+                    origShaderName.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+                return renderQueue >= 2900;
+            }
             if (renderQueue >= 2900)
             {
                 return true;
@@ -439,6 +518,7 @@ namespace RecompCrushCorp.Editor
         private static Shader ChooseFallbackShader(
             Material mat,
             string origShaderName,
+            bool isLilToon,
             bool isCutout,
             bool isTransparent,
             Shader lilToonShader,
@@ -493,7 +573,7 @@ namespace RecompCrushCorp.Editor
                 }
             }
 
-            if (mat.HasProperty("_lilToonVersion") || mat.HasProperty("_ShadowBorder"))
+            if (isLilToon)
             {
                 if (isCutout && lilToonCutoutShader != null) return lilToonCutoutShader;
                 if (isTransparent && lilToonTransparentShader != null) return lilToonTransparentShader;
@@ -666,7 +746,8 @@ namespace RecompCrushCorp.Editor
                 }
 
                 string fullName = asset.GetType().FullName ?? string.Empty;
-                if (fullName.StartsWith("UnityEngine.Rendering.", StringComparison.Ordinal))
+                if (fullName.StartsWith("UnityEngine.Rendering.", StringComparison.Ordinal) ||
+                    fullName.IndexOf("LatticeFeature", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     targets.Add(asset);
                     if (postProcessDataAsset == null && fullName.EndsWith("PostProcessData", StringComparison.Ordinal))
@@ -793,6 +874,21 @@ namespace RecompCrushCorp.Editor
             if (target == null)
             {
                 return 0;
+            }
+
+            string selfType = target.GetType().FullName ?? string.Empty;
+            if (selfType.IndexOf("LatticeFeature", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var selfSer = new SerializedObject(target);
+                SerializedProperty selfActive = selfSer.FindProperty("m_Active");
+                if (selfActive != null && selfActive.boolValue)
+                {
+                    selfActive.boolValue = false;
+                    selfSer.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(target);
+                    Debug.Log("[RecompCrushCorp] Disabled standalone broken LatticeFeature " + target.name + ".");
+                    return 1;
+                }
             }
 
             var serialized = new SerializedObject(target);
@@ -1219,6 +1315,14 @@ namespace RecompCrushCorp.Editor
                 "UI/Default",
                 "Skybox/Procedural",
                 SkyboxShaderName,
+                "lilToon",
+                "Hidden/lilToonCutout",
+                "Hidden/lilToonTransparent",
+                "Hidden/lilToonOnePassTransparent",
+                "Hidden/lilToonTwoPassTransparent",
+                "Hidden/lilToonOutline",
+                "Hidden/lilToonCutoutOutline",
+                "Hidden/lilToonTransparentOutline",
                 "TextMeshPro/Distance Field",
                 "TextMeshPro/Mobile/Distance Field",
                 "Hidden/TextCore/Distance Field SSD"
@@ -1269,8 +1373,229 @@ namespace RecompCrushCorp.Editor
             }
         }
 
+        private static void RepairTmpFontMaterials(Shader tmpSdfShader)
+        {
+            if (tmpSdfShader == null)
+            {
+                return;
+            }
+
+            int fixedCount = 0;
+            foreach (string guid in AssetDatabase.FindAssets("t:ScriptableObject", new[] { "Assets" }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                UnityEngine.Object mainAsset = AssetDatabase.LoadAssetAtPath<ScriptableObject>(path);
+                if (mainAsset == null || mainAsset.GetType().FullName != "TMPro.TMP_FontAsset")
+                {
+                    continue;
+                }
+
+                foreach (UnityEngine.Object sub in AssetDatabase.LoadAllAssetsAtPath(path))
+                {
+                    if (sub is Material subMat && (subMat.shader == null || !subMat.HasProperty("_Stencil")))
+                    {
+                        subMat.shader = tmpSdfShader;
+                        EditorUtility.SetDirty(subMat);
+                        EditorUtility.SetDirty(mainAsset);
+                        fixedCount++;
+                    }
+                }
+            }
+
+            if (fixedCount > 0)
+            {
+                AssetDatabase.SaveAssets();
+                Debug.Log("[RecompCrushCorp] Repaired " + fixedCount + " TMP_FontAsset material(s).");
+            }
+        }
+
+        private static void EnsureDialogueSpriteSetsInResources()
+        {
+            const string resSpriteSetDir = "Assets/Resources/dialogue/spritesets";
+            if (!AssetDatabase.IsValidFolder("Assets/Resources"))
+            {
+                AssetDatabase.CreateFolder("Assets", "Resources");
+            }
+            if (!AssetDatabase.IsValidFolder("Assets/Resources/dialogue"))
+            {
+                AssetDatabase.CreateFolder("Assets/Resources", "dialogue");
+            }
+            if (!AssetDatabase.IsValidFolder(resSpriteSetDir))
+            {
+                AssetDatabase.CreateFolder("Assets/Resources/dialogue", "spritesets");
+            }
+
+            int copied = 0;
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName.Replace('\\', '/').TrimEnd('/');
+            string[] existingAssets = Directory.GetFiles(Path.Combine(projectRoot, "Assets"), "SpriteSet_*.asset", SearchOption.AllDirectories);
+            foreach (string fullPath in existingAssets)
+            {
+                string norm = fullPath.Replace('\\', '/');
+                if (norm.IndexOf("/Resources/dialogue/spritesets/", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    continue;
+                }
+                string fileName = Path.GetFileName(norm);
+                string relSrc = norm.Substring(projectRoot.Length + 1);
+                string relDst = resSpriteSetDir + "/" + fileName;
+                if (!File.Exists(Path.Combine(projectRoot, relDst)))
+                {
+                    if (AssetDatabase.CopyAsset(relSrc, relDst))
+                    {
+                        copied++;
+                    }
+                }
+            }
+
+            string emiDest = resSpriteSetDir + "/SpriteSet_Emi.asset";
+            if (!File.Exists(Path.Combine(projectRoot, emiDest)))
+            {
+                Type setType = Type.GetType("PerfectOrder.Main.NPC.DialogueSpriteSet_SO, Assembly-CSharp");
+                if (setType != null && CreateSynthesizedEmiSpriteSet(setType, emiDest))
+                {
+                    copied++;
+                }
+            }
+
+            if (copied > 0)
+            {
+                AssetDatabase.SaveAssets();
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                Debug.Log("[RecompCrushCorp] Ensured " + copied + " DialogueSpriteSet asset(s) under Resources.");
+            }
+        }
+
+        private static bool CreateSynthesizedEmiSpriteSet(Type setType, string assetPath)
+        {
+            Sprite FindSpriteByName(string name)
+            {
+                foreach (string guid in AssetDatabase.FindAssets(name + " t:Sprite", new[] { "Assets" }))
+                {
+                    string p = AssetDatabase.GUIDToAssetPath(guid);
+                    if (Path.GetFileNameWithoutExtension(p).Equals(name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Sprite sp = AssetDatabase.LoadAssetAtPath<Sprite>(p);
+                        if (sp != null) return sp;
+                    }
+                }
+                return null;
+            }
+
+            Sprite smugOpen = FindSpriteByName("Emi_Sprite_Smug_Open") ?? FindSpriteByName("Emi_Sprites");
+            Sprite smugPartial = FindSpriteByName("Emi_Sprite_Smug_Partial_Open") ?? smugOpen;
+            Sprite smugClosed = FindSpriteByName("Emi_Sprite_Smug_Closed") ?? smugOpen;
+            Sprite blink1 = FindSpriteByName("Emi_Sprite_Blink_1") ?? smugOpen;
+            Sprite blink2 = FindSpriteByName("Emi_Sprite_Blink_2") ?? blink1;
+            Sprite blink3 = FindSpriteByName("Emi_Sprite_Blink_3") ?? blink2;
+            if (smugOpen == null)
+            {
+                return false;
+            }
+
+            ScriptableObject so = ScriptableObject.CreateInstance(setType);
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            setType.GetField("characterName", flags)?.SetValue(so, "Emi");
+
+            FieldInfo portraitsField = setType.GetField("portraits", flags);
+            if (portraitsField != null && portraitsField.FieldType.IsArray)
+            {
+                Type elemType = portraitsField.FieldType.GetElementType();
+                object MakePortrait(Sprite[] open, Sprite[] partial, Sprite[] closed)
+                {
+                    object entry = Activator.CreateInstance(elemType);
+                    elemType.GetField("sprite", flags)?.SetValue(entry, open);
+                    elemType.GetField("partialBlinks", flags)?.SetValue(entry, partial);
+                    elemType.GetField("blinkSprites", flags)?.SetValue(entry, closed);
+                    elemType.GetField("rect", flags)?.SetValue(entry, new Rect(0f, 0f, 0f, 0f));
+                    elemType.GetField("yapSpeed", flags)?.SetValue(entry, 0.08f);
+                    return entry;
+                }
+
+                Array arr = Array.CreateInstance(elemType, 8);
+                arr.SetValue(MakePortrait(new[] { smugOpen }, new[] { smugPartial }, new[] { smugClosed }), 0);
+                arr.SetValue(MakePortrait(new[] { blink1 }, new[] { blink2 }, new[] { blink3 }), 1);
+                for (int p = 2; p < 8; p++)
+                {
+                    arr.SetValue(MakePortrait(new[] { smugOpen }, new[] { smugPartial }, new[] { smugClosed }), p);
+                }
+                portraitsField.SetValue(so, arr);
+            }
+
+            AssetDatabase.CreateAsset(so, assetPath);
+            EditorUtility.SetDirty(so);
+            Debug.Log("[RecompCrushCorp] Synthesized missing SpriteSet_Emi at " + assetPath);
+            return true;
+        }
+
+        private static void SanitizeBrokenSubScenes()
+        {
+            Type subSceneType = Type.GetType("Unity.Scenes.SubScene, Unity.Scenes");
+            if (subSceneType == null)
+            {
+                return;
+            }
+
+            int disabledCount = 0;
+            foreach (EditorBuildSettingsScene buildScene in EditorBuildSettings.scenes)
+            {
+                if (!buildScene.enabled || string.IsNullOrEmpty(buildScene.path) || !File.Exists(buildScene.path))
+                {
+                    continue;
+                }
+
+                Scene scene = EditorSceneManager.OpenScene(buildScene.path, OpenSceneMode.Single);
+                bool sceneDirty = false;
+                foreach (GameObject root in scene.GetRootGameObjects())
+                {
+                    foreach (Component comp in root.GetComponentsInChildren(subSceneType, true))
+                    {
+                        var ser = new SerializedObject(comp);
+                        SerializedProperty sceneAssetProp = ser.FindProperty("_SceneAsset");
+                        bool missingAsset = sceneAssetProp != null && sceneAssetProp.objectReferenceValue == null;
+                        if (missingAsset)
+                        {
+                            SerializedProperty autoLoadProp = ser.FindProperty("AutoLoadScene");
+                            if (autoLoadProp != null && autoLoadProp.boolValue)
+                            {
+                                autoLoadProp.boolValue = false;
+                                ser.ApplyModifiedPropertiesWithoutUndo();
+                            }
+                            if (comp is Behaviour beh && beh.enabled)
+                            {
+                                beh.enabled = false;
+                                EditorUtility.SetDirty(comp);
+                                sceneDirty = true;
+                                disabledCount++;
+                            }
+                        }
+                    }
+                }
+
+                if (sceneDirty)
+                {
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    EditorSceneManager.SaveScene(scene);
+                }
+            }
+
+            if (disabledCount > 0)
+            {
+                Debug.Log("[RecompCrushCorp] Disabled " + disabledCount + " SubScene component(s) with missing SceneAsset.");
+            }
+        }
+
         private static void OptimizeTextures()
         {
+            var spriteTextures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string spGuid in AssetDatabase.FindAssets("t:Sprite", new[] { "Assets" }))
+            {
+                string spPath = AssetDatabase.GUIDToAssetPath(spGuid);
+                foreach (string dep in AssetDatabase.GetDependencies(spPath, false))
+                {
+                    spriteTextures.Add(dep);
+                }
+            }
+
             string[] textureGuids = AssetDatabase.FindAssets("t:Texture2D", new[] { "Assets" });
             bool isAndroid = EditorUserBuildSettings.activeBuildTarget == BuildTarget.Android;
             AssetDatabase.StartAssetEditing();
@@ -1289,13 +1614,28 @@ namespace RecompCrushCorp.Editor
                                        path.IndexOf("Font", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                        importer.textureType == TextureImporterType.SingleChannel;
 
+                    bool isUiSprite = importer.textureType == TextureImporterType.Sprite ||
+                                      spriteTextures.Contains(path) ||
+                                      path.IndexOf("Sprite", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      path.IndexOf("Portrait", StringComparison.OrdinalIgnoreCase) >= 0;
+
                     bool changed = false;
-                    if (isFontAtlas)
+                    if (isFontAtlas || isUiSprite)
                     {
                         if (importer.streamingMipmaps)
                         {
                             importer.streamingMipmaps = false;
                             changed = true;
+                        }
+                        if (!isAndroid && isUiSprite)
+                        {
+                            TextureImporterPlatformSettings uiLinux = importer.GetPlatformTextureSettings("Standalone");
+                            if (uiLinux.overridden && uiLinux.maxTextureSize < 4096)
+                            {
+                                uiLinux.maxTextureSize = 4096;
+                                importer.SetPlatformTextureSettings(uiLinux);
+                                changed = true;
+                            }
                         }
                         if (changed)
                         {

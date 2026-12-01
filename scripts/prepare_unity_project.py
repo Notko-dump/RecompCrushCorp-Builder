@@ -79,7 +79,7 @@ REQUIRED_PACKAGES = {
     "com.unity.visualeffectgraph": "17.0.3",
     "com.unity.visualscripting": "1.9.13",
     "com.unity.xr.interaction.toolkit": "3.7.0",
-    "jp.lilxyzw.liltoon": "https://github.com/lilxyzw/lilToon.git?path=Assets/lilToon#1.8.5",
+    "jp.lilxyzw.liltoon": "https://github.com/lilxyzw/lilToon.git?path=Assets/lilToon#2.4.1",
 }
 
 FORCE_UPGRADE_PACKAGES = {
@@ -88,6 +88,7 @@ FORCE_UPGRADE_PACKAGES = {
     "com.unity.entities": "1.5.0",
     "com.unity.entities.graphics": "1.5.0",
     "com.unity.physics": "1.5.0",
+    "jp.lilxyzw.liltoon": "https://github.com/lilxyzw/lilToon.git?path=Assets/lilToon#2.4.1",
 }
 
 
@@ -481,6 +482,22 @@ def patch_scripts(assets_dir: Path) -> None:
                 r"\1\n\t\t\t\tif (volume == null || volume.profile == null)\n\t\t\t\t{\n\t\t\t\t\treturn;\n\t\t\t\t}",
                 updated,
             )
+            updated = updated.replace(
+                'firstPersonViewRollEnabled = Convert.ToBoolean(PlayerPrefs.GetInt("FirstPersonHeadBobEnabled"));',
+                'firstPersonViewRollEnabled = Convert.ToBoolean(PlayerPrefs.GetInt("FirstPersonViewRollEnabled"));',
+            )
+            updated = updated.replace(
+                'firstPersonViewRollEnabled = isEnabled;\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonHeadBobEnabled", Convert.ToInt32(isEnabled));',
+                'firstPersonViewRollEnabled = isEnabled;\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonViewRollEnabled", Convert.ToInt32(isEnabled));',
+            )
+            updated = updated.replace(
+                'firstPersonViewRollEnabled = isEnabled;\r\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonHeadBobEnabled", Convert.ToInt32(isEnabled));',
+                'firstPersonViewRollEnabled = isEnabled;\r\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonViewRollEnabled", Convert.ToInt32(isEnabled));',
+            )
+            updated = updated.replace(
+                'path = "file://" + path;',
+                'if (string.IsNullOrEmpty(path)) { yield break; }\n\t\tif (!File.Exists(path))\n\t\t{\n\t\t\tyield return new WaitForSecondsRealtime(0.25f);\n\t\t\tif (!File.Exists(path)) { yield break; }\n\t\t}\n\t\tpath = "file://" + path;',
+            )
         elif cs_file.name == "PostProcessingVolume.cs":
             updated = updated.replace(
                 "Volume component = GetComponent<Volume>();",
@@ -501,6 +518,28 @@ def patch_scripts(assets_dir: Path) -> None:
                 "if ((bool)imageDisplay) imageDisplay.enabled = false;\n\t\t\tif ((bool)rawImage) rawImage.enabled = false;\n\t\t\tif ((bool)image) image.enabled = false;\n\t\t\tif ((bool)signalImageMask) maskRevealedPosition = signalImageMask.rectTransform.anchoredPosition;",
                 updated,
             )
+            updated = re.sub(
+                r"private void Start\(\)\s*\{\s*signalInterface\.console = this;\s*signalInterface\.Start\(\);\s*shopInterface\.console = this;\s*shopInterface\.Start\(\);\s*activeMenu = SignalMenu;\s*SignalMenu\.SetActive\(value: false\);\s*ShopMenu\.SetActive\(value: false\);\s*CommsMenu\.SetActive\(value: false\);\s*UpdateMenuState\(MenuState\.Signal\);\s*\}",
+                "private void Start()\n\t{\n\t\tif (signalInterface != null) { signalInterface.console = this; signalInterface.Start(); }\n\t\tif (shopInterface != null) { shopInterface.console = this; shopInterface.Start(); }\n\t\tactiveMenu = SignalMenu;\n\t\tif ((bool)SignalMenu) SignalMenu.SetActive(value: false);\n\t\tif ((bool)ShopMenu) ShopMenu.SetActive(value: false);\n\t\tif ((bool)CommsMenu) CommsMenu.SetActive(value: false);\n\t\tUpdateMenuState(MenuState.Signal);\n\t}",
+                updated,
+            )
+            updated = re.sub(
+                r"(private void UpdateMenuState\(MenuState state\)\s*\{\s*if\s*\(activeMenu == ShopMenu\)\s*\{\s*)shopInterface\.ShopEnabled\(isEnabled: false\);(\s*\}\s*)activeMenu\.SetActive\(value: false\);",
+                r"\1if (shopInterface != null) shopInterface.ShopEnabled(isEnabled: false);\2if ((bool)activeMenu) activeMenu.SetActive(value: false);",
+                updated,
+            )
+            updated = updated.replace(
+                "SignalMenu.SetActive(value: true);",
+                "if ((bool)SignalMenu) SignalMenu.SetActive(value: true);",
+            )
+            updated = updated.replace(
+                "shopInterface.SelectShopCategory(0);\n\t\t\tshopInterface.ShopEnabled(isEnabled: true);\n\t\t\tShopMenu.SetActive(value: true);",
+                "if (shopInterface != null) { shopInterface.SelectShopCategory(0); shopInterface.ShopEnabled(isEnabled: true); }\n\t\t\tif ((bool)ShopMenu) ShopMenu.SetActive(value: true);",
+            )
+            updated = updated.replace(
+                "CommsMenu.SetActive(value: true);",
+                "if ((bool)CommsMenu) CommsMenu.SetActive(value: true);",
+            )
         elif cs_file.name == "GiantessGaze.cs":
             updated = re.sub(
                 r"(private void StoreShapeKeyIndices\(\)\s*\{)",
@@ -518,6 +557,265 @@ def patch_scripts(assets_dir: Path) -> None:
                 r"(internal IEnumerable<bool> ProcessWeights\(\)\s*\{)",
                 r"\1\n\t\t\tif (!skinnedMesh || !skinnedMesh.sharedMesh || !skinnedMesh.sharedMesh.isReadable) { yield break; }",
                 updated,
+            )
+            updated = updated.replace(
+                "where !excludedSkins.Contains(skin)",
+                "where skin != null && skin.sharedMesh != null && skin.sharedMesh.isReadable && !excludedSkins.Contains(skin)",
+            )
+            updated = re.sub(
+                r"(internal async Task Init\(bool async\)\s*\{)",
+                r"\1\n\t\t\tif (skinnedMesh == null || skinnedMesh.sharedMesh == null || !skinnedMesh.sharedMesh.isReadable || bones == null || bones.Length == 0 || skinnedMesh.sharedMaterials == null || skinnedMesh.sharedMaterials.Length == 0) { bones = Array.Empty<BoneInfo>(); return; }",
+                updated,
+            )
+            updated = re.sub(
+                r"(private IEnumerable<bool> ApplyProcessingRoutine\(bool async\)\s*\{\s*Skinfo\[\] array = skinfos;\s*foreach \(Skinfo skinfo in array\)\s*\{)",
+                r"\1\n\t\t\tif (skinfo == null || skinfo.skinnedMesh == null || skinfo.skinnedMesh.sharedMesh == null || !skinfo.skinnedMesh.sharedMesh.isReadable || skinfo.bones == null || skinfo.bones.Length == 0) { continue; }",
+                updated,
+            )
+        elif cs_file.name == "Dialogue.cs":
+            updated = updated.replace(
+                "if ((bool)portrait && index <= set.Portraits.Length)",
+                "if ((bool)portrait && set != null && set.Portraits != null && index >= 0 && index < set.Portraits.Length)",
+            )
+            updated = re.sub(
+                r"(protected virtual void SwitchSpriteSet\(string speakerName, DialogueSpriteSet_SO activeSet, bool isLoaded = false\)\s*\{)",
+                r"\1\n\t\tif (activeSet == null && isLoaded && spriteSetQueue.Count == 0) { return; }",
+                updated,
+            )
+            updated = updated.replace(
+                "switch (activeSpeaker)\n\t\t{\n\t\tcase Speaker.One:\n\t\t\tspriteSet = activeSet;",
+                "if (activeSet == null) { return; }\n\t\tswitch (activeSpeaker)\n\t\t{\n\t\tcase Speaker.One:\n\t\t\tspriteSet = activeSet;",
+            )
+            updated = re.sub(
+                r"(private void UpdateBlinkState\(ref Image portrait, DialogueSpriteSet_SO\.CharacterPortrait\[\] portraits, int index, DialogueSpriteSet_SO\.CharacterPortrait\.BlinkState state\)\s*\{)",
+                r"\1\n\t\tif (!portrait || portraits == null || index < 0 || index >= portraits.Length) { return; }",
+                updated,
+            )
+            updated = updated.replace(
+                "portrait.sprite = spriteArray[Mathf.Clamp(portraits[index].spriteIndex, 0, spriteArray.Length - 1)];",
+                "if (spriteArray != null && spriteArray.Length > 0) { portrait.sprite = spriteArray[Mathf.Clamp(portraits[index].spriteIndex, 0, spriteArray.Length - 1)]; }",
+            )
+            updated = re.sub(
+                r"if \(shakeCharacter\)\s*\{\s*ActiveBox\.TMP_body\.ForceMeshUpdate\(\);\s*StartCoroutine\(ShakeCharacter\(alphaIndex\)\);\s*\}",
+                "if (shakeCharacter && ActiveBox != null && (bool)ActiveBox.TMP_body)\n\t\t\t{\n\t\t\t\tActiveBox.TMP_body.ForceMeshUpdate();\n\t\t\t\tif (ActiveBox.TMP_body.textInfo != null && alphaIndex >= 0 && alphaIndex < ActiveBox.TMP_body.textInfo.characterCount)\n\t\t\t\t{\n\t\t\t\t\tStartCoroutine(ShakeCharacter(alphaIndex));\n\t\t\t\t}\n\t\t\t}",
+                updated,
+            )
+            updated = re.sub(
+                r"private IEnumerator ShakeCharacter\(int charIndex, float deviation = 1\.5f\)\s*\{.*?^\t\}",
+                """private IEnumerator ShakeCharacter(int charIndex, float deviation = 1.5f)
+\t{
+\t\tif (ActiveBox == null || !ActiveBox.TMP_body || ActiveBox.TMP_body.textInfo == null || ActiveBox.TMP_body.textInfo.characterInfo == null)
+\t\t{
+\t\t\tyield break;
+\t\t}
+\t\tif (charIndex < 0 || charIndex >= ActiveBox.TMP_body.textInfo.characterCount || charIndex >= ActiveBox.TMP_body.textInfo.characterInfo.Length)
+\t\t{
+\t\t\tyield break;
+\t\t}
+\t\tTMP_CharacterInfo tMP_CharacterInfo = ActiveBox.TMP_body.textInfo.characterInfo[charIndex];
+\t\tif (!tMP_CharacterInfo.isVisible || tMP_CharacterInfo.character == ' ')
+\t\t{
+\t\t\tyield break;
+\t\t}
+\t\tint vertIdx = tMP_CharacterInfo.vertexIndex;
+\t\tMesh srcMesh = ActiveBox.TMP_body.mesh;
+\t\tif (srcMesh == null || vertIdx < 0 || vertIdx + 3 >= srcMesh.vertexCount)
+\t\t{
+\t\t\tyield break;
+\t\t}
+\t\tVector3[] srcVerts = srcMesh.vertices;
+\t\tif (srcVerts == null || vertIdx + 3 >= srcVerts.Length)
+\t\t{
+\t\t\tyield break;
+\t\t}
+\t\tVector3[] originalPositions = new Vector3[4]
+\t\t{
+\t\t\tsrcVerts[vertIdx],
+\t\t\tsrcVerts[vertIdx + 1],
+\t\t\tsrcVerts[vertIdx + 2],
+\t\t\tsrcVerts[vertIdx + 3]
+\t\t};
+\t\twhile (!isNewLine)
+\t\t{
+\t\t\tif (ActiveBox == null || !ActiveBox.TMP_body || ActiveBox.TMP_body.mesh == null || ActiveBox.TMP_body.textInfo == null || ActiveBox.TMP_body.textInfo.meshInfo == null || ActiveBox.TMP_body.textInfo.meshInfo.Length == 0 || ActiveBox.TMP_body.textInfo.meshInfo[0].mesh == null)
+\t\t\t{
+\t\t\t\tyield break;
+\t\t\t}
+\t\t\tVector3[] vertices = ActiveBox.TMP_body.mesh.vertices;
+\t\t\tif (vertices == null || vertIdx + 3 >= vertices.Length)
+\t\t\t{
+\t\t\t\tyield break;
+\t\t\t}
+\t\t\tVector3 vector = new Vector3(UnityEngine.Random.Range(0f - deviation, deviation), UnityEngine.Random.Range(0f - deviation, deviation), vertices[vertIdx].z);
+\t\t\tvertices[vertIdx] = originalPositions[0] + vector;
+\t\t\tvertices[vertIdx + 1] = originalPositions[1] + vector;
+\t\t\tvertices[vertIdx + 2] = originalPositions[2] + vector;
+\t\t\tvertices[vertIdx + 3] = originalPositions[3] + vector;
+\t\t\tActiveBox.TMP_body.textInfo.meshInfo[0].mesh.vertices = vertices;
+\t\t\tActiveBox.TMP_body.UpdateGeometry(ActiveBox.TMP_body.textInfo.meshInfo[0].mesh, 0);
+\t\t\tyield return new WaitForSeconds(Mathf.Max(Time.deltaTime * 2f, 0.02f));
+\t\t}
+\t}""",
+                updated,
+                flags=re.S | re.M,
+            )
+        elif cs_file.name == "Crisis_EmiIntro.cs":
+            updated = updated.replace(
+                "Manager<PlayerManager>.Instance.TeleportPlayer(elevatorRef.position, elevatorRef.rotation);",
+                "if (Manager<UserDataManager>.Instance != null && Manager<UserDataManager>.Instance.data.CurrentSaveSlot != null && !Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty)\n\t\t{\n\t\t\tyield break;\n\t\t}\n\t\tManager<PlayerManager>.Instance.TeleportPlayer(elevatorRef.position, elevatorRef.rotation);",
+            )
+        elif cs_file.name == "DestructionBuilding.cs":
+            updated = updated.replace(
+                'Debug.LogWarning("VFX Size magnitude for " + name + " is greater than 10; it is most likely incorrectly scaled");\n\t\t}',
+                'Debug.LogWarning("VFX Size magnitude for " + name + " is greater than 10; it is most likely incorrectly scaled");\n\t\t}\n\t\tEnsureStaticVisualFallback();',
+            )
+            updated = updated.replace(
+                "debrisPileContainer = pileContainer;\n\t\t}",
+                "debrisPileContainer = pileContainer;\n\t\t}\n\t\tEnsureStaticVisualFallback();",
+            )
+            if "private void EnsureStaticVisualFallback" not in updated:
+                visual_helper = """
+\tprivate void EnsureStaticVisualFallback()
+\t{
+\t\tif ((bool)normalBuilding)
+\t\t{
+\t\t\tif (!normalBuilding.activeSelf)
+\t\t\t{
+\t\t\t\tnormalBuilding.SetActive(value: true);
+\t\t\t}
+\t\t\treturn;
+\t\t}
+\t\tif (ECS_Data.CachedBuildingCount > 0 || transform.Find("RecompCityVisual") != null)
+\t\t{
+\t\t\treturn;
+\t\t}
+\t\tGameObject src = null;
+\t\tVector3 scaleFactor = Vector3.one;
+\t\tif ((bool)rf_rigid && rf_rigid.gameObject != gameObject)
+\t\t{
+\t\t\tsrc = rf_rigid.gameObject;
+\t\t}
+\t\telse if (useCityPrefab && (bool)cityPrefab)
+\t\t{
+\t\t\tsrc = cityPrefab;
+\t\t\tfloat rx = Mathf.Abs(refScale.x) > 0.0001f ? refScale.x : 1f;
+\t\t\tfloat ry = Mathf.Abs(refScale.y) > 0.0001f ? refScale.y : 1f;
+\t\t\tfloat rz = Mathf.Abs(refScale.z) > 0.0001f ? refScale.z : 1f;
+\t\t\tscaleFactor = new Vector3(1f / rx, 1f / ry, 1f / rz);
+\t\t}
+\t\tif (src == null)
+\t\t{
+\t\t\treturn;
+\t\t}
+\t\tBuildLightweightVisualFromSource(src, scaleFactor);
+\t}
+
+\tprivate void BuildLightweightVisualFromSource(GameObject src, Vector3 scaleFactor)
+\t{
+\t\tMeshFilter[] filters = src.GetComponentsInChildren<MeshFilter>(includeInactive: true);
+\t\tif (filters == null || filters.Length == 0)
+\t\t{
+\t\t\treturn;
+\t\t}
+\t\tGameObject root = new GameObject("RecompCityVisual");
+\t\troot.transform.SetParent(transform, worldPositionStays: false);
+\t\troot.transform.localPosition = Vector3.zero;
+\t\troot.transform.localRotation = Quaternion.identity;
+\t\troot.transform.localScale = scaleFactor;
+\t\tint created = 0;
+\t\tMeshFilter rootMf = src.GetComponent<MeshFilter>();
+\t\tMeshRenderer rootMr = src.GetComponent<MeshRenderer>();
+\t\tbool useRootOnly = rootMf != null && rootMf.sharedMesh != null && rootMr != null && rootMr.sharedMaterials != null && rootMr.sharedMaterials.Length > 0;
+\t\tforeach (MeshFilter mf in filters)
+\t\t{
+\t\t\tif (useRootOnly && mf != rootMf)
+\t\t\t{
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tif (mf == null || mf.sharedMesh == null)
+\t\t\t{
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tstring n = mf.gameObject.name;
+\t\t\tif (n.IndexOf("debris", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t    n.IndexOf("dust", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t    n.IndexOf("vfx", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t    n.IndexOf("particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t    n.IndexOf("trigger", StringComparison.OrdinalIgnoreCase) >= 0)
+\t\t\t{
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tMeshRenderer srcMr = mf.GetComponent<MeshRenderer>();
+\t\t\tif (srcMr == null || srcMr.sharedMaterials == null || srcMr.sharedMaterials.Length == 0)
+\t\t\t{
+\t\t\t\tcontinue;
+\t\t\t}
+\t\t\tvar child = new GameObject(n);
+\t\t\tchild.transform.SetParent(root.transform, worldPositionStays: false);
+\t\t\tApplyRelativeTransform(src.transform, mf.transform, child.transform);
+\t\t\tMeshFilter dstMf = child.AddComponent<MeshFilter>();
+\t\t\tdstMf.sharedMesh = mf.sharedMesh;
+\t\t\tMeshRenderer dstMr = child.AddComponent<MeshRenderer>();
+\t\t\tMaterial[] mats = srcMr.sharedMaterials;
+\t\t\tdstMr.sharedMaterials = mats;
+\t\t\tfor (int m = 0; m < mats.Length; m++)
+\t\t\t{
+\t\t\t\tif (mats[m] != null && !mats[m].enableInstancing)
+\t\t\t\t{
+\t\t\t\t\tmats[m].enableInstancing = true;
+\t\t\t\t}
+\t\t\t}
+\t\t\tfloat approxHeight = mf.sharedMesh.bounds.size.y * Mathf.Abs(scaleFactor.y) * Mathf.Abs(transform.lossyScale.y);
+\t\t\tif (approxHeight < 35f)
+\t\t\t{
+\t\t\t\tdstMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\t\t}
+\t\t\tcreated++;
+\t\t}
+\t\tif (created > 0)
+\t\t{
+\t\t\tnormalBuilding = root;
+\t\t\troot.SetActive(value: true);
+\t\t}
+\t\telse
+\t\t{
+\t\t\tUnityEngine.Object.Destroy(root);
+\t\t}
+\t}
+
+\tprivate static void ApplyRelativeTransform(Transform root, Transform node, Transform dst)
+\t{
+\t\tif (node == root || node == null)
+\t\t{
+\t\t\tdst.localPosition = Vector3.zero;
+\t\t\tdst.localRotation = Quaternion.identity;
+\t\t\tdst.localScale = Vector3.one;
+\t\t\treturn;
+\t\t}
+\t\tvar chain = new System.Collections.Generic.List<Transform>();
+\t\tTransform cur = node;
+\t\twhile (cur != null && cur != root)
+\t\t{
+\t\t\tchain.Add(cur);
+\t\t\tcur = cur.parent;
+\t\t}
+\t\tMatrix4x4 m = Matrix4x4.identity;
+\t\tfor (int i = chain.Count - 1; i >= 0; i--)
+\t\t{
+\t\t\tm *= Matrix4x4.TRS(chain[i].localPosition, chain[i].localRotation, chain[i].localScale);
+\t\t}
+\t\tdst.localPosition = m.GetColumn(3);
+\t\tdst.localRotation = m.rotation;
+\t\tdst.localScale = m.lossyScale;
+\t}
+"""
+                idx = updated.rfind("}")
+                if idx > 0:
+                    updated = updated[:idx] + visual_helper + "\n}"
+        elif cs_file.name == "DestructionCity.cs":
+            updated = updated.replace(
+                "while (ECS_Data.CachedBuildingCount < buildings.Length)\n\t\t{\n\t\t\tyield return null;\n\t\t}",
+                "float ecsWait = 0f;\n\t\twhile (ECS_Data.CachedBuildingCount < buildings.Length && ecsWait < 2f)\n\t\t{\n\t\t\tecsWait += Time.unscaledDeltaTime;\n\t\t\tyield return null;\n\t\t}",
             )
         elif cs_file.name == "PlayerManager.cs":
             updated = updated.replace(
@@ -724,10 +1022,6 @@ namespace RecompCrushCorp.Runtime
 \t\t{
 \t\t\tQualitySettings.vSyncCount = 0;
 \t\t\tApplication.targetFrameRate = 60;
-\t\t\tQualitySettings.lodBias = 1.0f;
-\t\t\tQualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
-\t\t\tQualitySettings.softParticles = false;
-\t\t\tQualitySettings.realtimeReflectionProbes = false;
 \t\t\tPhysics.defaultSolverIterations = 4;
 \t\t\tPhysics.defaultSolverVelocityIterations = 1;
 \t\t\tTime.maximumDeltaTime = 0.1f;
@@ -747,16 +1041,45 @@ namespace RecompCrushCorp.Runtime
 \t\t\tApplyScenePerformanceOptimization(scene);
 \t\t\tApplyFixes(scene);
 \t\t\tyield return new WaitForSecondsRealtime(2.5f);
+\t\t\tApplyScenePerformanceOptimization(scene);
 \t\t\tApplyFixes(scene);
 \t\t\tif (scene.name == "Title")
 \t\t\t{
 \t\t\t\tLogTitleUiDiagnostics();
 \t\t\t}
+\t\t\tyield return new WaitForSecondsRealtime(4.5f);
+\t\t\tDisableBrokenVfx();
+\t\t\tApplyFixes(scene);
+\t\t}
+
+\t\tprivate int DisableBrokenVfx()
+\t\t{
+\t\t\tint disabledVfx = 0;
+\t\t\tType vfxType = Type.GetType("UnityEngine.VFX.VisualEffect, UnityEngine.VFXModule");
+\t\t\tif (vfxType == null)
+\t\t\t{
+\t\t\t\treturn 0;
+\t\t\t}
+\t\t\tvar assetProp = vfxType.GetProperty("visualEffectAsset");
+\t\t\tforeach (UnityEngine.Object obj in FindObjectsByType(vfxType, FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (obj is Behaviour behaviour && behaviour.enabled)
+\t\t\t\t{
+\t\t\t\t\tobject asset = assetProp != null ? assetProp.GetValue(obj, null) : null;
+\t\t\t\t\tif (asset == null || QualitySettings.GetQualityLevel() <= 2)
+\t\t\t\t\t{
+\t\t\t\t\t\tbehaviour.enabled = false;
+\t\t\t\t\t\tdisabledVfx++;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t\treturn disabledVfx;
 \t\t}
 
 \t\tprivate void ApplyScenePerformanceOptimization(Scene scene)
 \t\t{
 \t\t\t_throttledPreviewCameras.Clear();
+\t\t\tbool aggressivePerf = QualitySettings.GetQualityLevel() <= 2;
 
 \t\t\tforeach (Camera cam in FindObjectsByType<Camera>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
 \t\t\t{
@@ -789,38 +1112,29 @@ namespace RecompCrushCorp.Runtime
 \t\t\t}
 
 \t\t\tint disabledLightShadows = 0;
-\t\t\tforeach (Light lightComp in FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-\t\t\t{
-\t\t\t\tif (lightComp.type != LightType.Directional && lightComp.shadows != LightShadows.None)
-\t\t\t\t{
-\t\t\t\t\tlightComp.shadows = LightShadows.None;
-\t\t\t\t\tdisabledLightShadows++;
-\t\t\t\t}
-\t\t\t}
-
 \t\t\tint culledShadowCasters = 0;
-\t\t\tforeach (MeshRenderer mr in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\tif (aggressivePerf)
 \t\t\t{
-\t\t\t\tif (mr.shadowCastingMode != ShadowCastingMode.Off && mr.bounds.size.sqrMagnitude < 1.2f)
+\t\t\t\tforeach (Light lightComp in FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
 \t\t\t\t{
-\t\t\t\t\tmr.shadowCastingMode = ShadowCastingMode.Off;
-\t\t\t\t\tculledShadowCasters++;
-\t\t\t\t}
-\t\t\t}
-
-\t\t\tint disabledVfx = 0;
-\t\t\tType vfxType = Type.GetType("UnityEngine.VFX.VisualEffect, UnityEngine.VFXModule");
-\t\t\tif (vfxType != null)
-\t\t\t{
-\t\t\t\tforeach (UnityEngine.Object obj in FindObjectsByType(vfxType, FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-\t\t\t\t{
-\t\t\t\t\tif (obj is Behaviour behaviour && behaviour.enabled)
+\t\t\t\t\tif (lightComp.type != LightType.Directional && lightComp.shadows != LightShadows.None)
 \t\t\t\t\t{
-\t\t\t\t\t\tbehaviour.enabled = false;
-\t\t\t\t\t\tdisabledVfx++;
+\t\t\t\t\t\tlightComp.shadows = LightShadows.None;
+\t\t\t\t\t\tdisabledLightShadows++;
+\t\t\t\t\t}
+\t\t\t\t}
+
+\t\t\t\tforeach (MeshRenderer mr in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t\t{
+\t\t\t\t\tif (mr.shadowCastingMode != ShadowCastingMode.Off && mr.bounds.size.sqrMagnitude < 1.2f)
+\t\t\t\t\t{
+\t\t\t\t\t\tmr.shadowCastingMode = ShadowCastingMode.Off;
+\t\t\t\t\t\tculledShadowCasters++;
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
+
+\t\t\tint disabledVfx = DisableBrokenVfx();
 
 \t\t\tif (disabledLightShadows > 0 || culledShadowCasters > 0 || disabledVfx > 0 || _throttledPreviewCameras.Count > 0)
 \t\t\t{
@@ -828,7 +1142,8 @@ namespace RecompCrushCorp.Runtime
 \t\t\t\t          ": lightShadowsDisabled=" + disabledLightShadows +
 \t\t\t\t          ", smallShadowCastersCulled=" + culledShadowCasters +
 \t\t\t\t          ", brokenVfxDisabled=" + disabledVfx +
-\t\t\t\t          ", throttledPreviewCams=" + _throttledPreviewCameras.Count);
+\t\t\t\t          ", throttledPreviewCams=" + _throttledPreviewCameras.Count +
+\t\t\t\t          ", quality=" + QualitySettings.GetQualityLevel());
 \t\t\t}
 \t\t}
 
@@ -927,6 +1242,17 @@ namespace RecompCrushCorp.Runtime
 \t\t\t\t{
 \t\t\t\t\tcg.blocksRaycasts = false;
 \t\t\t\t\tcg.interactable = false;
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tforeach (Image img in FindObjectsByType<Image>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (img.name.IndexOf("Portrait", StringComparison.OrdinalIgnoreCase) >= 0 &&
+\t\t\t\t    img.sprite != null && img.enabled && img.color.a <= 0.01f)
+\t\t\t\t{
+\t\t\t\t\tColor c = img.color;
+\t\t\t\t\tc.a = 1f;
+\t\t\t\t\timg.color = c;
 \t\t\t\t}
 \t\t\t}
 
@@ -1087,6 +1413,20 @@ def transcode_videos_to_webm(assets_dir: Path) -> None:
         print(f"Transcoded video clips to Linux/Android-compatible WebM (VP8/Vorbis): converted={converted}, failed={failed}")
 
 
+def remove_broken_compute_stubs(assets_dir: Path) -> None:
+    removed = 0
+    for asset_path in list(assets_dir.rglob("LatticeCompute.asset")):
+        if asset_path.is_file():
+            asset_path.unlink()
+            meta = asset_path.with_name(asset_path.name + ".meta")
+            if meta.exists():
+                meta.unlink()
+            removed += 1
+            print(f"Removed broken compute shader stub: {asset_path}")
+    if removed:
+        print(f"Removed {removed} broken LatticeCompute stub(s)")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: prepare_unity_project.py <unity-project-root>", file=sys.stderr)
@@ -1099,6 +1439,7 @@ def main() -> int:
 
     patch_scripts(assets_dir)
     write_runtime_input_bootstrap(assets_dir)
+    remove_broken_compute_stubs(assets_dir)
     remove_windows_only_native_plugins(assets_dir)
     export_note = project_root / "CrushPluginScriptMap.json"
     if not export_note.exists():
