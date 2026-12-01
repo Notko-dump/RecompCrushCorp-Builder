@@ -592,15 +592,215 @@ def merge_manifest(project_root: Path) -> None:
     print(json.dumps(data, indent=2))
 
 
+RUNTIME_INPUT_BOOTSTRAP_CS = """using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+namespace RecompCrushCorp.Runtime
+{
+\tpublic sealed class CrushRuntimeInputBootstrap : MonoBehaviour
+\t{
+\t\tprivate static CrushRuntimeInputBootstrap _instance;
+
+\t\t[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+\t\tprivate static void Install()
+\t\t{
+\t\t\tif (_instance != null)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\tvar host = new GameObject("CrushRuntimeInputBootstrap");
+\t\t\tDontDestroyOnLoad(host);
+\t\t\t_instance = host.AddComponent<CrushRuntimeInputBootstrap>();
+\t\t\tSceneManager.sceneLoaded += _instance.OnSceneLoaded;
+\t\t\t_instance.ApplyFixes(SceneManager.GetActiveScene());
+\t\t}
+
+\t\tprivate void OnDestroy()
+\t\t{
+\t\t\tif (_instance == this)
+\t\t\t{
+\t\t\t\tSceneManager.sceneLoaded -= OnSceneLoaded;
+\t\t\t\t_instance = null;
+\t\t\t}
+\t\t}
+
+\t\tprivate void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+\t\t{
+\t\t\tApplyFixes(scene);
+\t\t\tStartCoroutine(DelayedTitleCheck(scene));
+\t\t}
+
+\t\tprivate IEnumerator DelayedTitleCheck(Scene scene)
+\t\t{
+\t\t\tyield return new WaitForSecondsRealtime(0.5f);
+\t\t\tApplyFixes(scene);
+\t\t\tyield return new WaitForSecondsRealtime(3.5f);
+\t\t\tApplyFixes(scene);
+\t\t\tif (scene.name == "Title")
+\t\t\t{
+\t\t\t\tLogTitleUiDiagnostics();
+\t\t\t}
+\t\t}
+
+\t\tprivate void ApplyFixes(Scene scene)
+\t\t{
+\t\t\tif (scene.name == "Title" || scene.name == "Boot")
+\t\t\t{
+\t\t\t\tCursor.lockState = CursorLockMode.None;
+\t\t\t\tCursor.visible = true;
+\t\t\t}
+
+\t\t\tEventSystem[] eventSystems = FindObjectsByType<EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+\t\t\tEventSystem activeEs = EventSystem.current;
+\t\t\tif (activeEs == null && eventSystems.Length > 0)
+\t\t\t{
+\t\t\t\tactiveEs = eventSystems[0];
+\t\t\t\tif (!activeEs.gameObject.activeSelf)
+\t\t\t\t{
+\t\t\t\t\tactiveEs.gameObject.SetActive(true);
+\t\t\t\t}
+\t\t\t\tactiveEs.enabled = true;
+\t\t\t}
+
+\t\t\tif (activeEs == null)
+\t\t\t{
+\t\t\t\tvar esObj = new GameObject("RecompEventSystem");
+\t\t\t\tactiveEs = esObj.AddComponent<EventSystem>();
+\t\t\t}
+
+\t\t\tforeach (BaseInputModule mod in activeEs.GetComponents<BaseInputModule>())
+\t\t\t{
+\t\t\t\tif (mod is StandaloneInputModule || mod.GetType().Name == "XRUIInputModule")
+\t\t\t\t{
+\t\t\t\t\tmod.enabled = false;
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tInputSystemUIInputModule uiMod = activeEs.GetComponent<InputSystemUIInputModule>();
+\t\t\tif (uiMod == null)
+\t\t\t{
+\t\t\t\tuiMod = activeEs.gameObject.AddComponent<InputSystemUIInputModule>();
+\t\t\t}
+
+\t\t\tbool missingActions = uiMod.actionsAsset == null ||
+\t\t\t                      uiMod.point == null || uiMod.point.action == null ||
+\t\t\t                      uiMod.leftClick == null || uiMod.leftClick.action == null;
+\t\t\tif (missingActions)
+\t\t\t{
+\t\t\t\tuiMod.actionsAsset = null;
+\t\t\t\tuiMod.AssignDefaultActions();
+\t\t\t\tDebug.Log("[RecompCrushCorp] Assigned default UI input actions on " + activeEs.name);
+\t\t\t}
+
+\t\t\tif (uiMod.actionsAsset != null)
+\t\t\t{
+\t\t\t\tuiMod.actionsAsset.Enable();
+\t\t\t}
+\t\t\tuiMod.enabled = false;
+\t\t\tuiMod.enabled = true;
+
+\t\t\tforeach (Canvas canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif ((canvas.renderMode == RenderMode.ScreenSpaceOverlay || canvas.renderMode == RenderMode.ScreenSpaceCamera) &&
+\t\t\t\t    canvas.GetComponent<GraphicRaycaster>() == null)
+\t\t\t\t{
+\t\t\t\t\tcanvas.gameObject.AddComponent<GraphicRaycaster>();
+\t\t\t\t\tDebug.Log("[RecompCrushCorp] Added GraphicRaycaster to canvas " + canvas.name);
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tforeach (CanvasGroup cg in FindObjectsByType<CanvasGroup>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (cg.alpha <= 0.05f && cg.blocksRaycasts &&
+\t\t\t\t    (cg.name.IndexOf("Loading", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t     cg.name.IndexOf("Fade", System.StringComparison.OrdinalIgnoreCase) >= 0))
+\t\t\t\t{
+\t\t\t\t\tcg.blocksRaycasts = false;
+\t\t\t\t\tcg.interactable = false;
+\t\t\t\t}
+\t\t\t}
+
+\t\t\tif (scene.name == "Title" && activeEs.currentSelectedGameObject == null)
+\t\t\t{
+\t\t\t\tforeach (Button btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t\t{
+\t\t\t\t\tif (btn.IsInteractable() && btn.gameObject.activeInHierarchy)
+\t\t\t\t\t{
+\t\t\t\t\t\tactiveEs.SetSelectedGameObject(btn.gameObject);
+\t\t\t\t\t\tbreak;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\tprivate void LogTitleUiDiagnostics()
+\t\t{
+\t\t\tEventSystem es = EventSystem.current;
+\t\t\tInputSystemUIInputModule ui = es != null ? es.GetComponent<InputSystemUIInputModule>() : null;
+\t\t\tbool pointOk = ui != null && ui.point != null && ui.point.action != null && ui.point.action.enabled;
+\t\t\tbool clickOk = ui != null && ui.leftClick != null && ui.leftClick.action != null && ui.leftClick.action.enabled;
+\t\t\tDebug.Log(
+\t\t\t\t"[RecompCrushCorp] UI Ready Check: es=" + (es != null ? es.name : "null") +
+\t\t\t\t", module=" + (es != null && es.currentInputModule != null ? es.currentInputModule.GetType().Name : "null") +
+\t\t\t\t", pointOk=" + pointOk +
+\t\t\t\t", clickOk=" + clickOk +
+\t\t\t\t", mousePresent=" + (Mouse.current != null) +
+\t\t\t\t", lock=" + Cursor.lockState +
+\t\t\t\t", visible=" + Cursor.visible);
+
+\t\t\tif (es == null)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\tint logged = 0;
+\t\t\tforeach (Button btn in FindObjectsByType<Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (!btn.gameObject.activeInHierarchy || logged >= 6)
+\t\t\t\t{
+\t\t\t\t\tcontinue;
+\t\t\t\t}
+
+\t\t\t\tCanvas canvas = btn.GetComponentInParent<Canvas>();
+\t\t\t\tCamera cam = (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay) ? canvas.worldCamera : null;
+\t\t\t\tVector2 screenPos = RectTransformUtility.WorldToScreenPoint(cam, btn.transform.position);
+\t\t\t\tvar ped = new PointerEventData(es) { position = screenPos };
+\t\t\t\tvar hits = new List<RaycastResult>();
+\t\t\t\tes.RaycastAll(ped, hits);
+\t\t\t\tstring topHit = hits.Count > 0 ? hits[0].gameObject.name : "none";
+\t\t\t\tDebug.Log("[RecompCrushCorp] Button " + btn.name + " interactable=" + btn.interactable + " topHit=" + topHit);
+\t\t\t\tlogged++;
+\t\t\t}
+\t\t}
+\t}
+}
+"""
+
+
+def write_runtime_input_bootstrap(assets_dir: Path) -> None:
+    target = assets_dir / "Scripts" / "CrushRuntimeInputBootstrap.cs"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(RUNTIME_INPUT_BOOTSTRAP_CS, encoding="utf-8")
+    print(f"Wrote runtime UI input bootstrap: {target}")
+
+
 def enable_unsafe_compilation(project_root: Path, assets_dir: Path) -> None:
     (assets_dir / "csc.rsp").write_text("-unsafe\n", encoding="utf-8")
     ps_path = project_root / "ProjectSettings" / "ProjectSettings.asset"
     if ps_path.exists():
         content = ps_path.read_text(encoding="utf-8", errors="replace")
         updated = re.sub(r"(allowUnsafeCode:\s*)0", r"\g<1>1", content)
+        updated = re.sub(r"(activeInputHandler:\s*)\d+", r"\g<1>2", updated)
         if updated != content:
             ps_path.write_text(updated, encoding="utf-8")
-            print("Enabled allowUnsafeCode in ProjectSettings.asset")
+            print("Enabled allowUnsafeCode and activeInputHandler=2 in ProjectSettings.asset")
     print("Configured Assets/csc.rsp with -unsafe")
 
 
@@ -615,6 +815,7 @@ def main() -> int:
         return 1
 
     patch_scripts(assets_dir)
+    write_runtime_input_bootstrap(assets_dir)
     remove_windows_only_native_plugins(assets_dir)
     export_note = project_root / "CrushPluginScriptMap.json"
     if not export_note.exists():
