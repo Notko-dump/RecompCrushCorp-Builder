@@ -38,14 +38,6 @@ jobs:
       - name: Verify prepare_unity_project.py syntax
         run: python3 -m py_compile scripts/prepare_unity_project.py
 
-      - name: Setup .NET 10 and run C# unit tests
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Run .NET tests
-        run: dotnet test RecompCrushCorp.sln --configuration Release --verbosity minimal
-
       - name: Setup Rust toolchain (${{ inputs.target_platform }})
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -59,19 +51,27 @@ jobs:
       - name: Build native plugins (${{ inputs.target_platform }})
         run: |
           mkdir -p native-out
+          cargo build --release --manifest-path native/crush_native/Cargo.toml
           if [ "${{ inputs.target_platform }}" = "Android" ]; then
             cargo install cargo-ndk --locked
             mkdir -p native-out/Android
             (cd native/crush_native && cargo ndk -t arm64-v8a -o ../../native-out/Android build --release)
             (cd native/rflib_native && cargo ndk -t arm64-v8a -o ../../native-out/Android build --release)
           else
-            cargo build --release --manifest-path native/crush_native/Cargo.toml
             cargo build --release --manifest-path native/rflib_native/Cargo.toml
             mkdir -p native-out/x86_64
             cp native/crush_native/target/release/libcrush_native.so native-out/x86_64/
             cp native/rflib_native/target/release/libRFLib_CNative_2018.so native-out/x86_64/
           fi
           find native-out -type f -ls
+
+      - name: Setup .NET 10 and run C# unit tests
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Run .NET tests
+        run: dotnet test RecompCrushCorp.sln --configuration Release --verbosity minimal
 
       - name: Upload compiled native plugins
         uses: actions/upload-artifact@v4
