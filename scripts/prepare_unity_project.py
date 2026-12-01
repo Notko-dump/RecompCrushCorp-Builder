@@ -451,6 +451,46 @@ SHADER_NAME_RE = re.compile(r'^\s*Shader\s+"([^"]+)"', re.MULTILINE)
 META_GUID_RE = re.compile(r"^guid:\s*([0-9a-fA-F]{32})\s*$", re.MULTILINE)
 
 
+def _replace_brace_block(text: str, signature_pattern: str, replacement: str) -> str:
+    match = re.search(signature_pattern, text)
+    if not match:
+        return text
+    open_idx = text.find("{", match.start())
+    if open_idx < 0:
+        return text
+    depth = 0
+    in_string = False
+    in_char = False
+    escape = False
+    end_idx = -1
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and (in_string or in_char):
+            escape = True
+            continue
+        if ch == '"' and not in_char:
+            in_string = not in_string
+            continue
+        if ch == "'" and not in_string:
+            in_char = not in_char
+            continue
+        if in_string or in_char:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end_idx = i
+                break
+    if end_idx < 0:
+        return text
+    return text[: match.start()] + replacement + text[end_idx + 1 :]
+
+
 def patch_scripts(assets_dir: Path) -> None:
     for pattern in ("AssemblyTypeRegistry.cs*", "__JobReflectionRegistrationOutput__*.cs*", "__UnmanagedPostProcessorOutput__*.cs*"):
         for match in assets_dir.rglob(pattern):
@@ -486,13 +526,10 @@ def patch_scripts(assets_dir: Path) -> None:
                 'firstPersonViewRollEnabled = Convert.ToBoolean(PlayerPrefs.GetInt("FirstPersonHeadBobEnabled"));',
                 'firstPersonViewRollEnabled = Convert.ToBoolean(PlayerPrefs.GetInt("FirstPersonViewRollEnabled"));',
             )
-            updated = updated.replace(
-                'firstPersonViewRollEnabled = isEnabled;\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonHeadBobEnabled", Convert.ToInt32(isEnabled));',
-                'firstPersonViewRollEnabled = isEnabled;\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonViewRollEnabled", Convert.ToInt32(isEnabled));',
-            )
-            updated = updated.replace(
-                'firstPersonViewRollEnabled = isEnabled;\r\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonHeadBobEnabled", Convert.ToInt32(isEnabled));',
-                'firstPersonViewRollEnabled = isEnabled;\r\n\t\t\t\tPlayerPrefs.SetInt("FirstPersonViewRollEnabled", Convert.ToInt32(isEnabled));',
+            updated = re.sub(
+                r'(firstPersonViewRollEnabled\s*=\s*isEnabled;\s*PlayerPrefs\.SetInt\()"FirstPersonHeadBobEnabled"(,\s*Convert\.ToInt32\(isEnabled\)\);)',
+                r'\1"FirstPersonViewRollEnabled"\2',
+                updated,
             )
             updated = updated.replace(
                 'path = "file://" + path;',
@@ -532,9 +569,10 @@ def patch_scripts(assets_dir: Path) -> None:
                 "SignalMenu.SetActive(value: true);",
                 "if ((bool)SignalMenu) SignalMenu.SetActive(value: true);",
             )
-            updated = updated.replace(
-                "shopInterface.SelectShopCategory(0);\n\t\t\tshopInterface.ShopEnabled(isEnabled: true);\n\t\t\tShopMenu.SetActive(value: true);",
+            updated = re.sub(
+                r"shopInterface\.SelectShopCategory\(0\);\s*shopInterface\.ShopEnabled\(isEnabled:\s*true\);\s*ShopMenu\.SetActive\(value:\s*true\);",
                 "if (shopInterface != null) { shopInterface.SelectShopCategory(0); shopInterface.ShopEnabled(isEnabled: true); }\n\t\t\tif ((bool)ShopMenu) ShopMenu.SetActive(value: true);",
+                updated,
             )
             updated = updated.replace(
                 "CommsMenu.SetActive(value: true);",
@@ -582,9 +620,10 @@ def patch_scripts(assets_dir: Path) -> None:
                 r"\1\n\t\tif (activeSet == null && isLoaded && spriteSetQueue.Count == 0) { return; }",
                 updated,
             )
-            updated = updated.replace(
-                "switch (activeSpeaker)\n\t\t{\n\t\tcase Speaker.One:\n\t\t\tspriteSet = activeSet;",
-                "if (activeSet == null) { return; }\n\t\tswitch (activeSpeaker)\n\t\t{\n\t\tcase Speaker.One:\n\t\t\tspriteSet = activeSet;",
+            updated = re.sub(
+                r"(switch \(activeSpeaker\)\s*\{\s*case Speaker\.One:\s*spriteSet = activeSet;)",
+                r"if (activeSet == null) { return; }\n\t\t\1",
+                updated,
             )
             updated = re.sub(
                 r"(private void UpdateBlinkState\(ref Image portrait, DialogueSpriteSet_SO\.CharacterPortrait\[\] portraits, int index, DialogueSpriteSet_SO\.CharacterPortrait\.BlinkState state\)\s*\{)",
@@ -600,8 +639,9 @@ def patch_scripts(assets_dir: Path) -> None:
                 "if (shakeCharacter && ActiveBox != null && (bool)ActiveBox.TMP_body)\n\t\t\t{\n\t\t\t\tActiveBox.TMP_body.ForceMeshUpdate();\n\t\t\t\tif (ActiveBox.TMP_body.textInfo != null && alphaIndex >= 0 && alphaIndex < ActiveBox.TMP_body.textInfo.characterCount)\n\t\t\t\t{\n\t\t\t\t\tStartCoroutine(ShakeCharacter(alphaIndex));\n\t\t\t\t}\n\t\t\t}",
                 updated,
             )
-            updated = re.sub(
-                r"private IEnumerator ShakeCharacter\(int charIndex, float deviation = 1\.5f\)\s*\{.*?^\t\}",
+            updated = _replace_brace_block(
+                updated,
+                r"private IEnumerator ShakeCharacter\(int charIndex,\s*float deviation = 1\.5f\)\s*\{",
                 """private IEnumerator ShakeCharacter(int charIndex, float deviation = 1.5f)
 \t{
 \t\tif (ActiveBox == null || !ActiveBox.TMP_body || ActiveBox.TMP_body.textInfo == null || ActiveBox.TMP_body.textInfo.characterInfo == null)
@@ -656,8 +696,6 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\t\tyield return new WaitForSeconds(Mathf.Max(Time.deltaTime * 2f, 0.02f));
 \t\t}
 \t}""",
-                updated,
-                flags=re.S | re.M,
             )
         elif cs_file.name == "Crisis_EmiIntro.cs":
             updated = updated.replace(
@@ -665,13 +703,15 @@ def patch_scripts(assets_dir: Path) -> None:
                 "if (Manager<UserDataManager>.Instance != null && Manager<UserDataManager>.Instance.data.CurrentSaveSlot != null && !Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty)\n\t\t{\n\t\t\tyield break;\n\t\t}\n\t\tManager<PlayerManager>.Instance.TeleportPlayer(elevatorRef.position, elevatorRef.rotation);",
             )
         elif cs_file.name == "DestructionBuilding.cs":
-            updated = updated.replace(
-                'Debug.LogWarning("VFX Size magnitude for " + name + " is greater than 10; it is most likely incorrectly scaled");\n\t\t}',
-                'Debug.LogWarning("VFX Size magnitude for " + name + " is greater than 10; it is most likely incorrectly scaled");\n\t\t}\n\t\tEnsureStaticVisualFallback();',
+            updated = re.sub(
+                r'(if\s*\(vfxSize\.magnitude > 10f\)\s*\{\s*Debug\.LogWarning\("VFX Size magnitude for " \+ name \+ " is greater than 10; it is most likely incorrectly scaled"\);\s*\})',
+                r"\1\n\t\tEnsureStaticVisualFallback();",
+                updated,
             )
-            updated = updated.replace(
-                "debrisPileContainer = pileContainer;\n\t\t}",
-                "debrisPileContainer = pileContainer;\n\t\t}\n\t\tEnsureStaticVisualFallback();",
+            updated = re.sub(
+                r"(debrisPileContainer = pileContainer;\s*\})",
+                r"\1\n\t\tEnsureStaticVisualFallback();",
+                updated,
             )
             if "private void EnsureStaticVisualFallback" not in updated:
                 visual_helper = """
@@ -809,13 +849,17 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\tdst.localScale = m.lossyScale;
 \t}
 """
-                idx = updated.rfind("}")
-                if idx > 0:
-                    updated = updated[:idx] + visual_helper + "\n}"
+                if "private void OnValidate()" in updated:
+                    updated = re.sub(r"([ \t]*private void OnValidate\(\))", visual_helper.lstrip("\n") + r"\n\n\1", updated, count=1)
+                else:
+                    idx = updated.rfind("}")
+                    if idx > 0:
+                        updated = updated[:idx] + visual_helper + "\n}"
         elif cs_file.name == "DestructionCity.cs":
-            updated = updated.replace(
-                "while (ECS_Data.CachedBuildingCount < buildings.Length)\n\t\t{\n\t\t\tyield return null;\n\t\t}",
+            updated = re.sub(
+                r"while\s*\(ECS_Data\.CachedBuildingCount < buildings\.Length\)\s*\{\s*yield return null;\s*\}",
                 "float ecsWait = 0f;\n\t\twhile (ECS_Data.CachedBuildingCount < buildings.Length && ecsWait < 2f)\n\t\t{\n\t\t\tecsWait += Time.unscaledDeltaTime;\n\t\t\tyield return null;\n\t\t}",
+                updated,
             )
         elif cs_file.name == "PlayerManager.cs":
             updated = updated.replace(
