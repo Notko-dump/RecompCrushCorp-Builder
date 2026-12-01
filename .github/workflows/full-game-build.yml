@@ -169,6 +169,7 @@ jobs:
           cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
           dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- export-plugin-script-map unity-project
           python3 scripts/prepare_unity_project.py unity-project
+          grep -E 'allowUnsafeCode|activeInputHandler|enableNativePlatformBackendsForNewInputSystem|disableOldInputManagerSupport' unity-project/ProjectSettings/ProjectSettings.asset || true
 
       - name: Audit exported Unity project with RecompCrushCorp.Cli
         run: |

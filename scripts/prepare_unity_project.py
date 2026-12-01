@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1028,6 +1030,63 @@ def enable_unsafe_compilation(project_root: Path, assets_dir: Path) -> None:
     print("Configured Assets/csc.rsp with -unsafe")
 
 
+def transcode_videos_to_webm(assets_dir: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("Warning: ffmpeg not found; skipping .mp4/.m4v -> .webm transcoding")
+        return
+
+    converted = 0
+    failed = 0
+    candidates = [
+        p for p in sorted(assets_dir.rglob("*"))
+        if p.is_file() and p.suffix.lower() in (".mp4", ".m4v")
+    ]
+    for src in candidates:
+        dst = src.with_suffix(".webm")
+        src_meta = src.with_name(src.name + ".meta")
+        dst_meta = dst.with_name(dst.name + ".meta")
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-c:v",
+                "libvpx",
+                "-crf",
+                "24",
+                "-b:v",
+                "1M",
+                "-c:a",
+                "libvorbis",
+                "-q:a",
+                "4",
+                str(dst),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+            src.unlink()
+            if src_meta.exists():
+                if dst_meta.exists():
+                    dst_meta.unlink()
+                src_meta.rename(dst_meta)
+            converted += 1
+        else:
+            if dst.exists():
+                dst.unlink()
+            failed += 1
+            print(f"Warning: failed to transcode {src.name} to webm: {proc.stderr.strip()}")
+
+    if candidates:
+        print(f"Transcoded video clips to Linux/Android-compatible WebM (VP8/Vorbis): converted={converted}, failed={failed}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: prepare_unity_project.py <unity-project-root>", file=sys.stderr)
@@ -1046,6 +1105,7 @@ def main() -> int:
         print("Warning: CrushPluginScriptMap.json not found before removing duplicate Unity DLLs")
     remove_duplicate_unity_plugins(assets_dir)
     process_dummy_shaders(project_root, assets_dir)
+    transcode_videos_to_webm(assets_dir)
     enable_unsafe_compilation(project_root, assets_dir)
     merge_manifest(project_root)
     return 0
