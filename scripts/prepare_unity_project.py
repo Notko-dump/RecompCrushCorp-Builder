@@ -300,6 +300,73 @@ public partial struct BuildingSystem : ISystem
 }
 }
 """,
+    "BootLoadingScreen.cs": """using System.Threading.Tasks;
+using Unity.Entities;
+using Unity.Scenes;
+using UnityEngine;
+
+namespace PerfectOrder.UI
+{
+public class BootLoadingScreen : MonoBehaviour
+{
+\t[SerializeField]
+\tprivate SubScene[] subScenes;
+
+\t[SerializeField]
+\tprivate LoadingScreen loadingScreen;
+
+\tprivate async void Start()
+\t{
+\t\tif (loadingScreen != null)
+\t\t{
+\t\t\tloadingScreen.StartLoad();
+\t\t}
+\t\tawait WaitUntilAllSubScenesLoaded();
+\t\tDebug.Log("All subscenes loaded!");
+\t\tif (loadingScreen != null)
+\t\t{
+\t\t\tloadingScreen.EndLoad();
+\t\t}
+\t}
+
+\tprivate async Task WaitUntilAllSubScenesLoaded()
+\t{
+\t\tfloat startTime = Time.realtimeSinceStartup;
+\t\tWorld defaultWorld = World.DefaultGameObjectInjectionWorld;
+\t\tif (defaultWorld == null || subScenes == null || subScenes.Length == 0)
+\t\t{
+\t\t\tawait Task.Yield();
+\t\t\treturn;
+\t\t}
+\t\tWorldUnmanaged world = defaultWorld.Unmanaged;
+\t\twhile (Time.realtimeSinceStartup - startTime < 2.0f)
+\t\t{
+\t\t\tbool allLoaded = true;
+\t\t\tforeach (SubScene subScene in subScenes)
+\t\t\t{
+\t\t\t\tif (subScene == null ||
+\t\t\t\t    !subScene.isActiveAndEnabled ||
+\t\t\t\t    subScene.SceneGUID.Equals(default(Unity.Entities.Hash128)))
+\t\t\t\t{
+\t\t\t\t\tcontinue;
+\t\t\t\t}
+\t\t\t\tEntity sceneEntity = SceneSystem.GetSceneEntity(world, subScene.SceneGUID);
+\t\t\t\tif (sceneEntity == Entity.Null || !SceneSystem.IsSceneLoaded(world, sceneEntity))
+\t\t\t\t{
+\t\t\t\t\tallLoaded = false;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t\tif (allLoaded)
+\t\t\t{
+\t\t\t\tbreak;
+\t\t\t}
+\t\t\tawait Task.Yield();
+\t\t}
+\t}
+}
+}
+""",
 }
 
 
