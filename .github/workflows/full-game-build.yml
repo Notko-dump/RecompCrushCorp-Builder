@@ -17,9 +17,9 @@ on:
         default: false
         type: boolean
       checkpoint_import:
-        description: "Save Unity Library cache after ValidateProject before running BuildPlayer (recommended on cold builds)"
+        description: "Save Unity Library cache after ValidateProject before running BuildPlayer (ensures ProjectSettings activeInputHandler=2 reloads fresh)"
         required: true
-        default: false
+        default: true
         type: boolean
 
 concurrency:
@@ -246,12 +246,16 @@ jobs:
 
       - name: Patch Unity project and audit export
         run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
           mkdir -p unity-project/Assets/Scripts/Native unity-bridge/Editor unity-project/Assets/Editor
           cp unity-bridge/CrushNativePlugin.cs unity-project/Assets/Scripts/Native/
           cp unity-bridge/Editor/*.cs unity-project/Assets/Editor/
           dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- export-plugin-script-map unity-project
           python3 scripts/prepare_unity_project.py unity-project
-          grep -E 'allowUnsafeCode|activeInputHandler|enableNativePlatformBackendsForNewInputSystem|disableOldInputManagerSupport' unity-project/ProjectSettings/ProjectSettings.asset || true
+          ls -la unity-project/ProjectSettings/ || true
           dotnet run --project src/RecompCrushCorp.Cli/RecompCrushCorp.Cli.csproj --configuration Release -- audit-unity-export unity-project --json
 
       - name: Prepare Unity container home directories
@@ -285,9 +289,18 @@ jobs:
         with:
           targetPlatform: ${{ inputs.target_platform }}
           projectPath: unity-project
+          versioning: Custom
+          version: Alpha_v0.2.1e
           buildMethod: RecompCrushCorp.Editor.CrushBuildCli.ValidateProject
           buildName: CrushCorpRecomp
           buildsPath: builds
+
+      - name: Verify ProjectSettings input handler after Checkpoint A
+        if: ${{ inputs.checkpoint_import && !inputs.skip_player_build }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" unity-project/ProjectSettings || true
+          python3 -c "from pathlib import Path; import sys; sys.path.insert(0, 'scripts'); import prepare_unity_project as p; p.enable_unsafe_compilation(Path('unity-project'), Path('unity-project/Assets'))"
+          grep -E 'allowUnsafeCode|activeInputHandler|enableNativePlatformBackendsForNewInputSystem|disableOldInputManagerSupport' unity-project/ProjectSettings/ProjectSettings.asset || true
 
       - name: Prune transient Unity Library files before checkpoint save
         if: ${{ inputs.checkpoint_import && !inputs.skip_player_build && steps.library-cache.outputs.cache-hit != 'true' }}
@@ -314,6 +327,8 @@ jobs:
         with:
           targetPlatform: ${{ inputs.target_platform }}
           projectPath: unity-project
+          versioning: Custom
+          version: Alpha_v0.2.1e
           buildMethod: ${{ inputs.skip_player_build && 'RecompCrushCorp.Editor.CrushBuildCli.ValidateProject' || (inputs.target_platform == 'Android' && 'RecompCrushCorp.Editor.CrushBuildCli.BuildAndroid' || 'RecompCrushCorp.Editor.CrushBuildCli.BuildLinux64') }}
           buildName: CrushCorpRecomp
           buildsPath: builds
