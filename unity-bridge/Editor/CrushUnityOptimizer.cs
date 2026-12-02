@@ -115,8 +115,15 @@ namespace RecompCrushCorp.Editor
                 }
 
                 string origShaderName = ResolveOriginalShaderName(path, mat, dummyShaderMap);
-                bool isLilToon = (!string.IsNullOrEmpty(origShaderName) &&
+                string currentShaderName = mat.shader != null ? mat.shader.name : string.Empty;
+                bool isCurrentLilToonShader = !string.IsNullOrEmpty(currentShaderName) &&
+                                              (currentShaderName.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               currentShaderName.IndexOf("ltspass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               currentShaderName.StartsWith("_lil/", StringComparison.OrdinalIgnoreCase));
+                bool isLilToon = isCurrentLilToonShader ||
+                                 (!string.IsNullOrEmpty(origShaderName) &&
                                   (origShaderName.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   origShaderName.IndexOf("ltspass", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                    origShaderName.StartsWith("_lil/", StringComparison.OrdinalIgnoreCase))) ||
                                  mat.HasProperty("_lilToonVersion") ||
                                  mat.HasProperty("_ShadowBorder");
@@ -132,9 +139,7 @@ namespace RecompCrushCorp.Editor
                                             (mat.shader.name.IndexOf("TextMeshPro", StringComparison.OrdinalIgnoreCase) < 0 &&
                                              mat.shader.name.IndexOf("TextCore", StringComparison.OrdinalIgnoreCase) < 0));
 
-                bool isWrongLilToonCutout = isLilToon &&
-                                            mat.shader != null &&
-                                            mat.shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isWrongLilToonCutout = isLilToon && isCurrentLilToonShader;
 
                 bool isUnsupportedShader = mat.shader != null && !mat.shader.isSupported;
 

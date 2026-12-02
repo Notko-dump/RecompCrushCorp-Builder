@@ -54,30 +54,18 @@ namespace RecompCrushCorp.Editor
                 return;
             }
 
-            bool isLilToon = shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isLilToon = shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             shader.name.IndexOf("ltspass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             shader.name.StartsWith("_lil/", StringComparison.OrdinalIgnoreCase);
             if (!isLilToon)
             {
                 return;
             }
 
-            if (snippet.passType == PassType.Meta || snippet.passType == PassType.MotionVectors)
-            {
-                data.Clear();
-                return;
-            }
-
-            for (int i = data.Count - 1; i >= 0; i--)
-            {
-                ShaderKeywordSet ks = data[i].shaderKeywordSet;
-                for (int k = 0; k < StrippedKeywords.Length; k++)
-                {
-                    if (ks.IsEnabled(StrippedKeywords[k]))
-                    {
-                        data.RemoveAt(i);
-                        break;
-                    }
-                }
-            }
+            // All lilToon / ltspass materials are converted to URP/Lit in CrushUnityOptimizer,
+            // so strip every variant to avoid multi-hour shader compilation and OpenGL >32 texture-unit errors.
+            data.Clear();
+            return;
         }
     }
 }
