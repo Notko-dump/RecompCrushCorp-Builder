@@ -703,6 +703,64 @@ def patch_scripts(assets_dir: Path) -> None:
                 "Manager<PlayerManager>.Instance.TeleportPlayer(elevatorRef.position, elevatorRef.rotation);",
                 "if (Manager<UserDataManager>.Instance != null && Manager<UserDataManager>.Instance.data.CurrentSaveSlot != null && !Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty)\n\t\t{\n\t\t\tyield break;\n\t\t}\n\t\tManager<PlayerManager>.Instance.TeleportPlayer(elevatorRef.position, elevatorRef.rotation);",
             )
+            updated = re.sub(
+                r"if\s*\(\(bool\)doorController\)\s*\{\s*EnableBarrier\(\);\s*\}",
+                "bool isLoadedSave = Manager<UserDataManager>.Instance != null && Manager<UserDataManager>.Instance.data.CurrentSaveSlot != null && !Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty;\n\t\tif ((bool)doorController)\n\t\t{\n\t\t\tif (isLoadedSave)\n\t\t\t{\n\t\t\t\tDisableBarrier();\n\t\t\t\tUnlockDoor();\n\t\t\t}\n\t\t\telse\n\t\t\t{\n\t\t\t\tEnableBarrier();\n\t\t\t}\n\t\t}",
+                updated,
+            )
+            updated = re.sub(
+                r"if\s*\(\(bool\)windowTinter\)\s*\{\s*windowTinter\.ChangeTint\(0f\);\s*\}",
+                "bool skipIntroTint = Manager<UserDataManager>.Instance != null && Manager<UserDataManager>.Instance.data.CurrentSaveSlot != null && !Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty;\n\t\tif ((bool)windowTinter && !skipIntroTint)\n\t\t{\n\t\t\twindowTinter.ChangeTint(0f);\n\t\t}",
+                updated,
+            )
+            updated = updated.replace(
+                "SpawnCrateObstacle();",
+                "if (Manager<UserDataManager>.Instance == null || Manager<UserDataManager>.Instance.data.CurrentSaveSlot == null || Manager<UserDataManager>.Instance.data.CurrentSaveSlot.info.isEmpty)\n\t\t{\n\t\t\tSpawnCrateObstacle();\n\t\t}",
+            )
+            updated = re.sub(
+                r"if\s*\(Emi\.dialogue\.ContentID == 59\)\s*\{\s*Emi\.dialogue\.onDialogueConcluded\.RemoveListener\(BeginSignalTutorial\);\s*DisableBarrier\(\);",
+                "DisableBarrier();\n\t\tUnlockDoor();\n\t\tif (Emi != null && Emi.dialogue != null && (Emi.dialogue.ContentID == 59 || Emi.dialogue.ContentID == 0))\n\t\t{\n\t\t\tEmi.dialogue.onDialogueConcluded.RemoveListener(BeginSignalTutorial);\n\t\t\tDisableBarrier();",
+                updated,
+            )
+            updated = re.sub(
+                r"EnableBarrier\(\);\s*isEmiWaiting = false;",
+                "EnableBarrier();\n\t\tisEmiWaiting = false;\n\t\tStartCoroutine(ReleaseBarrierFailsafe());",
+                updated,
+            )
+            if "private IEnumerator ReleaseBarrierFailsafe()" not in updated:
+                failsafe_fn = """
+\tprivate IEnumerator ReleaseBarrierFailsafe()
+\t{
+\t\tfloat waited = 0f;
+\t\twhile (waited < 45f)
+\t\t{
+\t\t\tyield return new WaitForSeconds(1f);
+\t\t\twaited += 1f;
+\t\t\tif (Emi != null && Emi.dialogue != null && !Emi.dialogue.isTalking && waited >= 6f)
+\t\t\t{
+\t\t\t\tDisableBarrier();
+\t\t\t\tUnlockDoor();
+\t\t\t\tyield break;
+\t\t\t}
+\t\t}
+\t\tDisableBarrier();
+\t\tUnlockDoor();
+\t}
+"""
+                m_class = re.search(r"public class Crisis_EmiIntro\b[^{]*\{", updated)
+                if m_class:
+                    depth = 0
+                    end_idx = -1
+                    for i in range(m_class.end() - 1, len(updated)):
+                        if updated[i] == "{":
+                            depth += 1
+                        elif updated[i] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                end_idx = i
+                                break
+                    if end_idx != -1:
+                        updated = updated[:end_idx] + failsafe_fn + updated[end_idx:]
         elif cs_file.name == "DestructionBuilding.cs":
             updated = re.sub(
                 r'(if\s*\(vfxSize\.magnitude > 10f\)\s*\{\s*Debug\.LogWarning\("VFX Size magnitude for " \+ name \+ " is greater than 10; it is most likely incorrectly scaled"\);\s*\})',
@@ -751,47 +809,162 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\tBuildLightweightVisualFromSource(src, scaleFactor);
 \t}
 
+\tprivate static readonly System.Collections.Generic.Dictionary<int, Mesh> s_recompCombinedMeshCache = new System.Collections.Generic.Dictionary<int, Mesh>();
+\tprivate static readonly System.Collections.Generic.Dictionary<int, Material[]> s_recompCombinedMatCache = new System.Collections.Generic.Dictionary<int, Material[]>();
+
 \tprivate void BuildLightweightVisualFromSource(GameObject src, Vector3 scaleFactor)
 \t{
-\t\tMeshFilter[] filters = src.GetComponentsInChildren<MeshFilter>(includeInactive: true);
-\t\tif (filters == null || filters.Length == 0)
+\t\tint cacheKey = src.GetInstanceID();
+\t\tMesh cachedMesh;
+\t\tMaterial[] cachedMats;
+\t\tif (s_recompCombinedMeshCache.TryGetValue(cacheKey, out cachedMesh) && cachedMesh != null && s_recompCombinedMatCache.TryGetValue(cacheKey, out cachedMats))
+\t\t{
+\t\t\tGameObject cachedRoot = new GameObject("RecompCityVisual");
+\t\t\tcachedRoot.transform.SetParent(transform, worldPositionStays: false);
+\t\t\tcachedRoot.transform.localPosition = Vector3.zero;
+\t\t\tcachedRoot.transform.localRotation = Quaternion.identity;
+\t\t\tcachedRoot.transform.localScale = scaleFactor;
+\t\t\tMeshFilter cmf = cachedRoot.AddComponent<MeshFilter>();
+\t\t\tcmf.sharedMesh = cachedMesh;
+\t\t\tMeshRenderer cmr = cachedRoot.AddComponent<MeshRenderer>();
+\t\t\tcmr.sharedMaterials = cachedMats;
+\t\t\tcmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\t\tcmr.receiveShadows = false;
+\t\t\tcmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+\t\t\tcmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+\t\t\tcmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+\t\t\tnormalBuilding = cachedRoot;
+\t\t\tcachedRoot.SetActive(value: true);
+\t\t\treturn;
+\t\t}
+
+\t\tvar candidateFilters = new System.Collections.Generic.List<MeshFilter>();
+\t\tLODGroup lodGroup = src.GetComponentInChildren<LODGroup>(includeInactive: true);
+\t\tif (lodGroup != null)
+\t\t{
+\t\t\tLOD[] lods = lodGroup.GetLODs();
+\t\t\tif (lods != null && lods.Length > 0)
+\t\t\t{
+\t\t\t\tint lodIdx = lods.Length > 1 ? 1 : 0;
+\t\t\t\tif (lods[lodIdx].renderers != null)
+\t\t\t\t{
+\t\t\t\t\tforeach (Renderer r in lods[lodIdx].renderers)
+\t\t\t\t\t{
+\t\t\t\t\t\tif (r == null) continue;
+\t\t\t\t\t\tMeshFilter lmf = r.GetComponent<MeshFilter>();
+\t\t\t\t\t\tif (lmf != null && lmf.sharedMesh != null) candidateFilters.Add(lmf);
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif (candidateFilters.Count == 0)
+\t\t{
+\t\t\tMeshFilter rootMf = src.GetComponent<MeshFilter>();
+\t\t\tMeshRenderer rootMr = src.GetComponent<MeshRenderer>();
+\t\t\tif (rootMf != null && rootMf.sharedMesh != null && rootMr != null && rootMr.sharedMaterials != null && rootMr.sharedMaterials.Length > 0)
+\t\t\t{
+\t\t\t\tcandidateFilters.Add(rootMf);
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tMeshFilter[] allFilters = src.GetComponentsInChildren<MeshFilter>(includeInactive: true);
+\t\t\t\tif (allFilters != null)
+\t\t\t\t{
+\t\t\t\t\tforeach (MeshFilter mf in allFilters)
+\t\t\t\t\t{
+\t\t\t\t\t\tif (mf == null || mf.sharedMesh == null) continue;
+\t\t\t\t\t\tstring n = mf.gameObject.name;
+\t\t\t\t\t\tif (n.IndexOf("debris", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("dust", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("vfx", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("trigger", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("LOD2", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t\t    n.IndexOf("LOD3", StringComparison.OrdinalIgnoreCase) >= 0)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tcontinue;
+\t\t\t\t\t\t}
+\t\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
+\t\t\t\t\t\tif (mr == null || mr.sharedMaterials == null || mr.sharedMaterials.Length == 0) continue;
+\t\t\t\t\t\tcandidateFilters.Add(mf);
+\t\t\t\t\t\tif (candidateFilters.Count >= 4) break;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif (candidateFilters.Count == 0)
 \t\t{
 \t\t\treturn;
 \t\t}
+
+\t\tbool allReadable = true;
+\t\tint totalVerts = 0;
+\t\tfor (int i = 0; i < candidateFilters.Count; i++)
+\t\t{
+\t\t\tMesh m = candidateFilters[i].sharedMesh;
+\t\t\tif (!m.isReadable) { allReadable = false; break; }
+\t\t\ttotalVerts += m.vertexCount;
+\t\t}
+
+\t\tif (allReadable && totalVerts > 0 && totalVerts < 60000)
+\t\t{
+\t\t\tvar combines = new System.Collections.Generic.List<CombineInstance>();
+\t\t\tvar matList = new System.Collections.Generic.List<Material>();
+\t\t\tMatrix4x4 invRoot = src.transform.worldToLocalMatrix;
+\t\t\tforeach (MeshFilter mf in candidateFilters)
+\t\t\t{
+\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
+\t\t\t\tMaterial[] mats = mr.sharedMaterials;
+\t\t\t\tint subCount = Mathf.Min(mf.sharedMesh.subMeshCount, mats.Length);
+\t\t\t\tMatrix4x4 rel = invRoot * mf.transform.localToWorldMatrix;
+\t\t\t\tfor (int s = 0; s < subCount; s++)
+\t\t\t\t{
+\t\t\t\t\tif (mats[s] != null && !mats[s].enableInstancing) mats[s].enableInstancing = true;
+\t\t\t\t\tcombines.Add(new CombineInstance { mesh = mf.sharedMesh, subMeshIndex = s, transform = rel });
+\t\t\t\t\tmatList.Add(mats[s]);
+\t\t\t\t}
+\t\t\t}
+\t\t\tif (combines.Count > 0)
+\t\t\t{
+\t\t\t\tMesh combined = new Mesh();
+\t\t\t\tcombined.name = "RecompCity_" + src.name;
+\t\t\t\tcombined.CombineMeshes(combines.ToArray(), false, true);
+\t\t\t\tcombined.UploadMeshData(true);
+\t\t\t\tMaterial[] combinedMats = matList.ToArray();
+\t\t\t\ts_recompCombinedMeshCache[cacheKey] = combined;
+\t\t\t\ts_recompCombinedMatCache[cacheKey] = combinedMats;
+
+\t\t\t\tGameObject rootObj = new GameObject("RecompCityVisual");
+\t\t\t\trootObj.transform.SetParent(transform, worldPositionStays: false);
+\t\t\t\trootObj.transform.localPosition = Vector3.zero;
+\t\t\t\trootObj.transform.localRotation = Quaternion.identity;
+\t\t\t\trootObj.transform.localScale = scaleFactor;
+\t\t\t\tMeshFilter rmf = rootObj.AddComponent<MeshFilter>();
+\t\t\t\trmf.sharedMesh = combined;
+\t\t\t\tMeshRenderer rmr = rootObj.AddComponent<MeshRenderer>();
+\t\t\t\trmr.sharedMaterials = combinedMats;
+\t\t\t\trmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\t\t\trmr.receiveShadows = false;
+\t\t\t\trmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+\t\t\t\trmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+\t\t\t\trmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+\t\t\t\tnormalBuilding = rootObj;
+\t\t\t\trootObj.SetActive(value: true);
+\t\t\t\treturn;
+\t\t\t}
+\t\t}
+
 \t\tGameObject root = new GameObject("RecompCityVisual");
 \t\troot.transform.SetParent(transform, worldPositionStays: false);
 \t\troot.transform.localPosition = Vector3.zero;
 \t\troot.transform.localRotation = Quaternion.identity;
 \t\troot.transform.localScale = scaleFactor;
 \t\tint created = 0;
-\t\tMeshFilter rootMf = src.GetComponent<MeshFilter>();
-\t\tMeshRenderer rootMr = src.GetComponent<MeshRenderer>();
-\t\tbool useRootOnly = rootMf != null && rootMf.sharedMesh != null && rootMr != null && rootMr.sharedMaterials != null && rootMr.sharedMaterials.Length > 0;
-\t\tforeach (MeshFilter mf in filters)
+\t\tforeach (MeshFilter mf in candidateFilters)
 \t\t{
-\t\t\tif (useRootOnly && mf != rootMf)
-\t\t\t{
-\t\t\t\tcontinue;
-\t\t\t}
-\t\t\tif (mf == null || mf.sharedMesh == null)
-\t\t\t{
-\t\t\t\tcontinue;
-\t\t\t}
-\t\t\tstring n = mf.gameObject.name;
-\t\t\tif (n.IndexOf("debris", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t    n.IndexOf("dust", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t    n.IndexOf("vfx", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t    n.IndexOf("particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t    n.IndexOf("trigger", StringComparison.OrdinalIgnoreCase) >= 0)
-\t\t\t{
-\t\t\t\tcontinue;
-\t\t\t}
 \t\t\tMeshRenderer srcMr = mf.GetComponent<MeshRenderer>();
-\t\t\tif (srcMr == null || srcMr.sharedMaterials == null || srcMr.sharedMaterials.Length == 0)
-\t\t\t{
-\t\t\t\tcontinue;
-\t\t\t}
-\t\t\tvar child = new GameObject(n);
+\t\t\tif (srcMr == null || srcMr.sharedMaterials == null || srcMr.sharedMaterials.Length == 0) continue;
+\t\t\tvar child = new GameObject(mf.gameObject.name);
 \t\t\tchild.transform.SetParent(root.transform, worldPositionStays: false);
 \t\t\tApplyRelativeTransform(src.transform, mf.transform, child.transform);
 \t\t\tMeshFilter dstMf = child.AddComponent<MeshFilter>();
@@ -801,16 +974,13 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\t\tdstMr.sharedMaterials = mats;
 \t\t\tfor (int m = 0; m < mats.Length; m++)
 \t\t\t{
-\t\t\t\tif (mats[m] != null && !mats[m].enableInstancing)
-\t\t\t\t{
-\t\t\t\t\tmats[m].enableInstancing = true;
-\t\t\t\t}
+\t\t\t\tif (mats[m] != null && !mats[m].enableInstancing) mats[m].enableInstancing = true;
 \t\t\t}
-\t\t\tfloat approxHeight = mf.sharedMesh.bounds.size.y * Mathf.Abs(scaleFactor.y) * Mathf.Abs(transform.lossyScale.y);
-\t\t\tif (approxHeight < 35f)
-\t\t\t{
-\t\t\t\tdstMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-\t\t\t}
+\t\t\tdstMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\t\tdstMr.receiveShadows = false;
+\t\t\tdstMr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+\t\t\tdstMr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+\t\t\tdstMr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
 \t\t\tcreated++;
 \t\t}
 \t\tif (created > 0)
@@ -1133,6 +1303,8 @@ namespace RecompCrushCorp.Runtime
 \t\t\t}
 \t\t}
 
+\t\tprivate static Material _recompRoadMaterial;
+
 \t\tprivate void ApplyGlobalPerformanceDefaults()
 \t\t{
 \t\t\tQualitySettings.vSyncCount = 0;
@@ -1140,6 +1312,101 @@ namespace RecompCrushCorp.Runtime
 \t\t\tPhysics.defaultSolverIterations = 4;
 \t\t\tPhysics.defaultSolverVelocityIterations = 1;
 \t\t\tTime.maximumDeltaTime = 0.1f;
+\t\t\tQualitySettings.streamingMipmapsActive = true;
+\t\t\tQualitySettings.streamingMipmapsMemoryBudget = 384f;
+\t\t\tQualitySettings.streamingMipmapsMaxLevelReduction = 2;
+\t\t}
+
+\t\tprivate void EnsureCityGroundRoads(Scene scene)
+\t\t{
+\t\t\tif (scene.name != "MainHub")
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+\t\t\tif (_recompRoadMaterial == null)
+\t\t\t{
+\t\t\t\tShader sh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Universal Render Pipeline/Unlit");
+\t\t\t\tif (sh == null)
+\t\t\t\t{
+\t\t\t\t\treturn;
+\t\t\t\t}
+\t\t\t\tconst int sz = 256;
+\t\t\t\tvar tex = new Texture2D(sz, sz, TextureFormat.RGBA32, true);
+\t\t\t\ttex.wrapMode = TextureWrapMode.Repeat;
+\t\t\t\ttex.filterMode = FilterMode.Bilinear;
+\t\t\t\tvar cols = new Color32[sz * sz];
+\t\t\t\tfor (int y = 0; y < sz; y++)
+\t\t\t\t{
+\t\t\t\t\tfor (int x = 0; x < sz; x++)
+\t\t\t\t\t{
+\t\t\t\t\t\tbool roadX = (x < 34 || x >= sz - 34);
+\t\t\t\t\t\tbool roadY = (y < 34 || y >= sz - 34);
+\t\t\t\t\t\tbool curbX = (!roadX && (x < 40 || x >= sz - 40));
+\t\t\t\t\t\tbool curbY = (!roadY && (y < 40 || y >= sz - 40));
+\t\t\t\t\t\tint noise = ((x * 73856093) ^ (y * 19349663)) & 15;
+\t\t\t\t\t\tColor32 c;
+\t\t\t\t\t\tif (roadX || roadY)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tbyte v = (byte)(34 + (noise >> 1));
+\t\t\t\t\t\t\tc = new Color32(v, (byte)(v + 1), (byte)(v + 3), 255);
+\t\t\t\t\t\t\tbool centerLineX = (x <= 1 || x >= sz - 2) && ((y / 12) % 2 == 0) && !roadY;
+\t\t\t\t\t\t\tbool centerLineY = (y <= 1 || y >= sz - 2) && ((x / 12) % 2 == 0) && !roadX;
+\t\t\t\t\t\t\tif (centerLineX || centerLineY)
+\t\t\t\t\t\t\t{
+\t\t\t\t\t\t\t\tc = new Color32(195, 165, 65, 255);
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t}
+\t\t\t\t\t\telse if (curbX || curbY)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tbyte v = (byte)(96 + (noise >> 1));
+\t\t\t\t\t\t\tc = new Color32(v, v, (byte)(v + 2), 255);
+\t\t\t\t\t\t}
+\t\t\t\t\t\telse
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tbyte v = (byte)(64 + (noise >> 1));
+\t\t\t\t\t\t\tc = new Color32(v, (byte)(v + 2), (byte)(v + 4), 255);
+\t\t\t\t\t\t}
+\t\t\t\t\t\tcols[y * sz + x] = c;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\ttex.SetPixels32(cols);
+\t\t\t\ttex.Apply(true, true);
+\t\t\t\t_recompRoadMaterial = new Material(sh);
+\t\t\t\t_recompRoadMaterial.name = "RecompCityAsphaltGrid";
+\t\t\t\t_recompRoadMaterial.enableInstancing = true;
+\t\t\t\tif (_recompRoadMaterial.HasProperty("_BaseMap"))
+\t\t\t\t{
+\t\t\t\t\t_recompRoadMaterial.SetTexture("_BaseMap", tex);
+\t\t\t\t\t_recompRoadMaterial.SetTextureScale("_BaseMap", new Vector2(28f, 28f));
+\t\t\t\t}
+\t\t\t\tif (_recompRoadMaterial.HasProperty("_BaseColor")) _recompRoadMaterial.SetColor("_BaseColor", Color.white);
+\t\t\t\tif (_recompRoadMaterial.HasProperty("_Smoothness")) _recompRoadMaterial.SetFloat("_Smoothness", 0.15f);
+\t\t\t}
+
+\t\t\tint styled = 0;
+\t\t\tforeach (MeshRenderer mr in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+\t\t\t{
+\t\t\t\tif (mr == null) continue;
+\t\t\t\tstring n = mr.gameObject.name;
+\t\t\t\tif (n.StartsWith("Ground", StringComparison.OrdinalIgnoreCase) &&
+\t\t\t\t    n.IndexOf("Detector", StringComparison.OrdinalIgnoreCase) < 0 &&
+\t\t\t\t    mr.bounds.size.x > 60f && mr.bounds.size.z > 60f)
+\t\t\t\t{
+\t\t\t\t\tMaterial cur = mr.sharedMaterial;
+\t\t\t\t\tTexture curTex = cur != null ? (cur.HasProperty("_BaseMap") ? cur.GetTexture("_BaseMap") : cur.mainTexture) : null;
+\t\t\t\t\tif (cur == null || curTex == null)
+\t\t\t\t\t{
+\t\t\t\t\t\tmr.sharedMaterial = _recompRoadMaterial;
+\t\t\t\t\t\tmr.shadowCastingMode = ShadowCastingMode.Off;
+\t\t\t\t\t\tmr.enabled = true;
+\t\t\t\t\t\tstyled++;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t\tif (styled > 0)
+\t\t\t{
+\t\t\t\tDebug.Log("[RecompCrushCorp] Styled " + styled + " untextured city ground slab(s) with urban road asphalt grid.");
+\t\t\t}
 \t\t}
 
 \t\tprivate void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -1250,6 +1517,7 @@ namespace RecompCrushCorp.Runtime
 \t\t\t}
 
 \t\t\tint disabledVfx = DisableBrokenVfx();
+\t\t\tEnsureCityGroundRoads(scene);
 
 \t\t\tif (disabledLightShadows > 0 || culledShadowCasters > 0 || disabledVfx > 0 || _throttledPreviewCameras.Count > 0)
 \t\t\t{

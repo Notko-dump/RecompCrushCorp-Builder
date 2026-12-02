@@ -19,7 +19,7 @@ namespace RecompCrushCorp.Editor
     /// </summary>
     public static class CrushUnityOptimizer
     {
-        private const int LinuxMaxTextureSize = 2048;
+        private const int LinuxMaxTextureSize = 1024;
         private const int AndroidMaxTextureSize = 1024;
         private const float VorbisQuality = 0.6f;
         private const double StreamingAudioThresholdSeconds = 5.0;
@@ -397,15 +397,6 @@ namespace RecompCrushCorp.Editor
                     if (mat.HasProperty("_Color")) mat.SetColor("_Color", waterColor);
                     if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.85f);
                     if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.05f);
-                }
-                else if (mat.name.IndexOf("Glass", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                         mainTex == null &&
-                         baseColor.a > 0.35f)
-                {
-                    var glassColor = new Color(baseColor.r, baseColor.g, baseColor.b, 0.18f);
-                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", glassColor);
-                    if (mat.HasProperty("_Color")) mat.SetColor("_Color", glassColor);
-                    if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.9f);
                 }
             }
 
@@ -1343,14 +1334,6 @@ namespace RecompCrushCorp.Editor
                 "UI/Default",
                 "Skybox/Procedural",
                 SkyboxShaderName,
-                "lilToon",
-                "Hidden/lilToonCutout",
-                "Hidden/lilToonTransparent",
-                "Hidden/lilToonOnePassTransparent",
-                "Hidden/lilToonTwoPassTransparent",
-                "Hidden/lilToonOutline",
-                "Hidden/lilToonCutoutOutline",
-                "Hidden/lilToonTransparentOutline",
                 "TextMeshPro/Distance Field",
                 "TextMeshPro/Mobile/Distance Field",
                 "Hidden/TextCore/Distance Field SSD"
@@ -1367,6 +1350,17 @@ namespace RecompCrushCorp.Editor
             if (prop == null)
             {
                 return;
+            }
+
+            int removed = 0;
+            for (int i = prop.arraySize - 1; i >= 0; i--)
+            {
+                Shader s = prop.GetArrayElementAtIndex(i).objectReferenceValue as Shader;
+                if (s != null && s.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    prop.DeleteArrayElementAtIndex(i);
+                    removed++;
+                }
             }
 
             var existing = new HashSet<Shader>();
@@ -1393,11 +1387,11 @@ namespace RecompCrushCorp.Editor
                 }
             }
 
-            if (added > 0)
+            if (added > 0 || removed > 0)
             {
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 AssetDatabase.SaveAssets();
-                Debug.Log("[RecompCrushCorp] Added " + added + " shaders to GraphicsSettings m_AlwaysIncludedShaders.");
+                Debug.Log("[RecompCrushCorp] Updated GraphicsSettings m_AlwaysIncludedShaders: added=" + added + ", removedLilToon=" + removed + ".");
             }
         }
 
@@ -1645,14 +1639,6 @@ namespace RecompCrushCorp.Editor
                     {
                         object[] args = new object[] { setting };
                         initMethod.Invoke(null, args);
-                        setting = args[0];
-                    }
-
-                    MethodInfo turnOnMethod = settingType.GetMethod("TurnOnAllShaderSetting", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                    if (turnOnMethod != null)
-                    {
-                        object[] args = new object[] { setting };
-                        turnOnMethod.Invoke(null, args);
                         setting = args[0];
                     }
 
