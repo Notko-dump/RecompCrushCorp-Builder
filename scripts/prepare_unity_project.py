@@ -908,49 +908,56 @@ def patch_scripts(assets_dir: Path) -> None:
 
 \t\tif (allReadable && totalVerts > 0 && totalVerts < 60000)
 \t\t{
-\t\t\tvar combines = new System.Collections.Generic.List<CombineInstance>();
-\t\t\tvar matList = new System.Collections.Generic.List<Material>();
-\t\t\tMatrix4x4 invRoot = src.transform.worldToLocalMatrix;
-\t\t\tforeach (MeshFilter mf in candidateFilters)
+\t\t\ttry
 \t\t\t{
-\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
-\t\t\t\tMaterial[] mats = mr.sharedMaterials;
-\t\t\t\tint subCount = Mathf.Min(mf.sharedMesh.subMeshCount, mats.Length);
-\t\t\t\tMatrix4x4 rel = invRoot * mf.transform.localToWorldMatrix;
-\t\t\t\tfor (int s = 0; s < subCount; s++)
+\t\t\t\tvar combines = new System.Collections.Generic.List<CombineInstance>();
+\t\t\t\tvar matList = new System.Collections.Generic.List<Material>();
+\t\t\t\tMatrix4x4 invRoot = src.transform.worldToLocalMatrix;
+\t\t\t\tforeach (MeshFilter mf in candidateFilters)
 \t\t\t\t{
-\t\t\t\t\tif (mats[s] != null && !mats[s].enableInstancing) mats[s].enableInstancing = true;
-\t\t\t\t\tcombines.Add(new CombineInstance { mesh = mf.sharedMesh, subMeshIndex = s, transform = rel });
-\t\t\t\t\tmatList.Add(mats[s]);
+\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
+\t\t\t\t\tMaterial[] mats = mr.sharedMaterials;
+\t\t\t\t\tint subCount = Mathf.Min(mf.sharedMesh.subMeshCount, mats.Length);
+\t\t\t\t\tMatrix4x4 rel = invRoot * mf.transform.localToWorldMatrix;
+\t\t\t\t\tfor (int s = 0; s < subCount; s++)
+\t\t\t\t\t{
+\t\t\t\t\t\tif (mats[s] != null && !mats[s].enableInstancing) mats[s].enableInstancing = true;
+\t\t\t\t\t\tcombines.Add(new CombineInstance { mesh = mf.sharedMesh, subMeshIndex = s, transform = rel });
+\t\t\t\t\t\tmatList.Add(mats[s]);
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\tif (combines.Count > 0)
+\t\t\t\t{
+\t\t\t\t\tMesh combined = new Mesh();
+\t\t\t\t\tcombined.name = "RecompCity_" + src.name;
+\t\t\t\t\tcombined.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+\t\t\t\t\tcombined.CombineMeshes(combines.ToArray(), false, true);
+\t\t\t\t\tcombined.UploadMeshData(true);
+\t\t\t\t\tMaterial[] combinedMats = matList.ToArray();
+\t\t\t\t\ts_recompCombinedMeshCache[cacheKey] = combined;
+\t\t\t\t\ts_recompCombinedMatCache[cacheKey] = combinedMats;
+
+\t\t\t\t\tGameObject rootObj = new GameObject("RecompCityVisual");
+\t\t\t\t\trootObj.transform.SetParent(transform, worldPositionStays: false);
+\t\t\t\t\trootObj.transform.localPosition = Vector3.zero;
+\t\t\t\t\trootObj.transform.localRotation = Quaternion.identity;
+\t\t\t\t\trootObj.transform.localScale = scaleFactor;
+\t\t\t\t\tMeshFilter rmf = rootObj.AddComponent<MeshFilter>();
+\t\t\t\t\trmf.sharedMesh = combined;
+\t\t\t\t\tMeshRenderer rmr = rootObj.AddComponent<MeshRenderer>();
+\t\t\t\t\trmr.sharedMaterials = combinedMats;
+\t\t\t\t\trmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\t\t\t\trmr.receiveShadows = false;
+\t\t\t\t\trmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+\t\t\t\t\trmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+\t\t\t\t\trmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+\t\t\t\t\tnormalBuilding = rootObj;
+\t\t\t\t\trootObj.SetActive(value: true);
+\t\t\t\t\treturn;
 \t\t\t\t}
 \t\t\t}
-\t\t\tif (combines.Count > 0)
+\t\t\tcatch (Exception)
 \t\t\t{
-\t\t\t\tMesh combined = new Mesh();
-\t\t\t\tcombined.name = "RecompCity_" + src.name;
-\t\t\t\tcombined.CombineMeshes(combines.ToArray(), false, true);
-\t\t\t\tcombined.UploadMeshData(true);
-\t\t\t\tMaterial[] combinedMats = matList.ToArray();
-\t\t\t\ts_recompCombinedMeshCache[cacheKey] = combined;
-\t\t\t\ts_recompCombinedMatCache[cacheKey] = combinedMats;
-
-\t\t\t\tGameObject rootObj = new GameObject("RecompCityVisual");
-\t\t\t\trootObj.transform.SetParent(transform, worldPositionStays: false);
-\t\t\t\trootObj.transform.localPosition = Vector3.zero;
-\t\t\t\trootObj.transform.localRotation = Quaternion.identity;
-\t\t\t\trootObj.transform.localScale = scaleFactor;
-\t\t\t\tMeshFilter rmf = rootObj.AddComponent<MeshFilter>();
-\t\t\t\trmf.sharedMesh = combined;
-\t\t\t\tMeshRenderer rmr = rootObj.AddComponent<MeshRenderer>();
-\t\t\t\trmr.sharedMaterials = combinedMats;
-\t\t\t\trmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-\t\t\t\trmr.receiveShadows = false;
-\t\t\t\trmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-\t\t\t\trmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-\t\t\t\trmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-\t\t\t\tnormalBuilding = rootObj;
-\t\t\t\trootObj.SetActive(value: true);
-\t\t\t\treturn;
 \t\t\t}
 \t\t}
 
