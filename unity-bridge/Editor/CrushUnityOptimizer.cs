@@ -84,16 +84,11 @@ namespace RecompCrushCorp.Editor
             EnsureInputSystemEnabled();
             EnsureTmpShadersExtracted();
             EnsureUrpPostProcessAssets();
-            EnsureLilToonConfiguredForUrp();
 
-            Shader lilToonShader = Shader.Find("lilToon");
-            Shader lilToonCutoutShader = Shader.Find("Hidden/lilToonCutout") ?? lilToonShader;
-            Shader lilToonTransparentShader = Shader.Find("Hidden/lilToonTransparent") ?? lilToonShader;
-            Debug.Log(
-                "[RecompCrushCorp] lilToon shader status: " +
-                (lilToonShader != null
-                    ? (lilToonShader.name + " isSupported=" + lilToonShader.isSupported)
-                    : "null"));
+            Shader lilToonShader = null;
+            Shader lilToonCutoutShader = null;
+            Shader lilToonTransparentShader = null;
+            Debug.Log("[RecompCrushCorp] Converting lilToon materials to URP/Lit for Unity 6 Vulkan compatibility and fast builds.");
             Shader urpLitShader = Shader.Find("Universal Render Pipeline/Lit");
             Shader urpUnlitShader = Shader.Find("Universal Render Pipeline/Unlit");
             Shader tmpSdfShader = Shader.Find("TextMeshPro/Distance Field")
@@ -139,10 +134,7 @@ namespace RecompCrushCorp.Editor
 
                 bool isWrongLilToonCutout = isLilToon &&
                                             mat.shader != null &&
-                                            string.Equals(mat.shader.name, "Hidden/lilToonCutout", StringComparison.Ordinal) &&
-                                            !string.IsNullOrEmpty(origShaderName) &&
-                                            origShaderName.IndexOf("Cutout", StringComparison.OrdinalIgnoreCase) < 0 &&
-                                            mat.renderQueue <= 2450;
+                                            mat.shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0;
 
                 bool isUnsupportedShader = mat.shader != null && !mat.shader.isSupported;
 
@@ -355,16 +347,14 @@ namespace RecompCrushCorp.Editor
 
             if (isLilToon && !isCutout && !isTransparent)
             {
-                if (mat.HasProperty("_TransparentMode") && mat.GetFloat("_TransparentMode") > 0f &&
-                    mat.HasProperty("_Cutoff"))
-                {
-                    mat.SetFloat("_TransparentMode", 0f);
-                }
-                if (mat.renderQueue >= 2400)
-                {
-                    mat.renderQueue = (int)RenderQueue.Geometry;
-                    mat.SetOverrideTag("RenderType", "Opaque");
-                }
+                if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 0f);
+                if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+                if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.25f);
+                if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+                mat.DisableKeyword("_ALPHATEST_ON");
+                mat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.renderQueue = (int)RenderQueue.Geometry;
+                mat.SetOverrideTag("RenderType", "Opaque");
             }
             else if (isCutout && (fallback == urpLitShader || fallback == urpUnlitShader))
             {

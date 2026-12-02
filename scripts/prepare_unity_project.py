@@ -887,7 +887,6 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
 \t\t\t\t\t\tif (mr == null || mr.sharedMaterials == null || mr.sharedMaterials.Length == 0) continue;
 \t\t\t\t\t\tcandidateFilters.Add(mf);
-\t\t\t\t\t\tif (candidateFilters.Count >= 4) break;
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
@@ -906,7 +905,7 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\t\ttotalVerts += m.vertexCount;
 \t\t}
 
-\t\tif (allReadable && totalVerts > 0 && totalVerts < 60000)
+\t\tif (allReadable && totalVerts > 0 && totalVerts < 250000)
 \t\t{
 \t\t\ttry
 \t\t\t{
