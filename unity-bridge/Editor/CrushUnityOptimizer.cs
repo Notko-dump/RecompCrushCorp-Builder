@@ -349,7 +349,12 @@ namespace RecompCrushCorp.Editor
                 mat.SetTexture("_BumpMap", bumpMap);
                 mat.EnableKeyword("_NORMALMAP");
             }
-            if (emissionMap != null && mat.HasProperty("_EmissionMap") && mat.GetTexture("_EmissionMap") == null)
+            if (isLilToon)
+            {
+                if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
+                mat.DisableKeyword("_EMISSION");
+            }
+            else if (emissionMap != null && mat.HasProperty("_EmissionMap") && mat.GetTexture("_EmissionMap") == null)
             {
                 mat.SetTexture("_EmissionMap", emissionMap);
                 if (mat.HasProperty("_EmissionColor"))

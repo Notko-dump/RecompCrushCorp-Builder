@@ -1266,6 +1266,84 @@ namespace RecompCrushCorp.Runtime
 \t\t\tQualitySettings.streamingMipmapsMaxLevelReduction = 2;
 \t\t}
 
+\t\tprivate void RepairCharacterSkinnedMeshes()
+\t\t{
+\t\t\tShader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+\t\t\tif (urpLit == null)
+\t\t\t{
+\t\t\t\treturn;
+\t\t\t}
+
+\t\t\tSkinnedMeshRenderer[] smrs = UnityEngine.Object.FindObjectsByType<SkinnedMeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+\t\t\tint fixedMats = 0;
+\t\t\tvar seen = new System.Collections.Generic.HashSet<int>();
+\t\t\tfor (int i = 0; i < smrs.Length; i++)
+\t\t\t{
+\t\t\t\tSkinnedMeshRenderer smr = smrs[i];
+\t\t\t\tif (smr == null) continue;
+\t\t\t\tsmr.updateWhenOffscreen = true;
+\t\t\t\tMaterial[] mats = smr.sharedMaterials;
+\t\t\t\tif (mats == null) continue;
+\t\t\t\tfor (int m = 0; m < mats.Length; m++)
+\t\t\t\t{
+\t\t\t\t\tMaterial mat = mats[m];
+\t\t\t\t\tif (mat == null || !seen.Add(mat.GetInstanceID())) continue;
+\t\t\t\t\tstring matName = mat.name ?? string.Empty;
+\t\t\t\t\tbool isOverlay = matName.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 matName.IndexOf("lash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 matName.IndexOf("blush", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 matName.IndexOf("tear", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 matName.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 matName.IndexOf("lens", StringComparison.OrdinalIgnoreCase) >= 0;
+\t\t\t\t\tif (isOverlay) continue;
+
+\t\t\t\t\tstring sn = mat.shader != null ? mat.shader.name : string.Empty;
+\t\t\t\t\tbool badShader = mat.shader == null ||
+\t\t\t\t\t                 !mat.shader.isSupported ||
+\t\t\t\t\t                 sn.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 sn.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 sn.IndexOf("ltspass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t                 sn.StartsWith("Hidden/", StringComparison.OrdinalIgnoreCase);
+\t\t\t\t\tbool badUrpAlpha = sn == "Universal Render Pipeline/Lit" &&
+\t\t\t\t\t                   ((mat.HasProperty("_Surface") && mat.GetFloat("_Surface") > 0.5f) ||
+\t\t\t\t\t                    (mat.HasProperty("_AlphaClip") && mat.GetFloat("_AlphaClip") > 0.5f) ||
+\t\t\t\t\t                    mat.IsKeywordEnabled("_EMISSION"));
+
+\t\t\t\t\tif (badShader || badUrpAlpha)
+\t\t\t\t\t{
+\t\t\t\t\t\tTexture tex = mat.HasProperty("_BaseMap") ? mat.GetTexture("_BaseMap") : null;
+\t\t\t\t\t\tif (tex == null && mat.HasProperty("_MainTex")) tex = mat.GetTexture("_MainTex");
+\t\t\t\t\t\tColor col = mat.HasProperty("_BaseColor") ? mat.GetColor("_BaseColor")
+\t\t\t\t\t\t          : (mat.HasProperty("_Color") ? mat.GetColor("_Color") : Color.white);
+\t\t\t\t\t\tif (badShader) mat.shader = urpLit;
+\t\t\t\t\t\tif (tex != null && mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
+\t\t\t\t\t\tif (tex != null && col.r < 0.05f && col.g < 0.05f && col.b < 0.05f) col = Color.white;
+\t\t\t\t\t\tcol.a = 1f;
+\t\t\t\t\t\tif (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+\t\t\t\t\t\tif (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 0f);
+\t\t\t\t\t\tif (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+\t\t\t\t\t\tif (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.One);
+\t\t\t\t\t\tif (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.Zero);
+\t\t\t\t\t\tif (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 1);
+\t\t\t\t\t\tif (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+\t\t\t\t\t\tif (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.25f);
+\t\t\t\t\t\tif (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+\t\t\t\t\t\tif (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
+\t\t\t\t\t\tmat.DisableKeyword("_EMISSION");
+\t\t\t\t\t\tmat.DisableKeyword("_ALPHATEST_ON");
+\t\t\t\t\t\tmat.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+\t\t\t\t\t\tmat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
+\t\t\t\t\t\tmat.SetOverrideTag("RenderType", "Opaque");
+\t\t\t\t\t\tfixedMats++;
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t\tif (fixedMats > 0)
+\t\t\t{
+\t\t\t\tDebug.Log("[RecompCrushCorp] Repaired " + fixedMats + " character SkinnedMeshRenderer material(s).");
+\t\t\t}
+\t\t}
+
 \t\tprivate void EnsureCityGroundRoads(Scene scene)
 \t\t{
 \t\t\tif (scene.name != "MainHub")
@@ -1467,6 +1545,7 @@ namespace RecompCrushCorp.Runtime
 
 \t\t\tint disabledVfx = DisableBrokenVfx();
 \t\t\tEnsureCityGroundRoads(scene);
+\t\t\tRepairCharacterSkinnedMeshes();
 
 \t\t\tif (disabledLightShadows > 0 || culledShadowCasters > 0 || disabledVfx > 0 || _throttledPreviewCameras.Count > 0)
 \t\t\t{
