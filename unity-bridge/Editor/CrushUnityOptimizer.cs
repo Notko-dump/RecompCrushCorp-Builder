@@ -325,15 +325,24 @@ namespace RecompCrushCorp.Editor
 
             mat.shader = fallback;
 
-            if (mainTex != null && mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") == null)
+            if (mainTex != null && mat.HasProperty("_BaseMap"))
             {
                 mat.SetTexture("_BaseMap", mainTex);
                 mat.SetTextureScale("_BaseMap", texScale);
                 mat.SetTextureOffset("_BaseMap", texOffset);
             }
-            if (mat.HasProperty("_BaseColor") && mat.GetColor("_BaseColor") == Color.white && baseColor != Color.white)
+            if (mat.HasProperty("_BaseColor"))
             {
-                mat.SetColor("_BaseColor", baseColor);
+                Color targetColor = baseColor;
+                if (isLilToon)
+                {
+                    if (mainTex != null && targetColor.r < 0.05f && targetColor.g < 0.05f && targetColor.b < 0.05f)
+                    {
+                        targetColor = Color.white;
+                    }
+                    targetColor.a = 1f;
+                }
+                mat.SetColor("_BaseColor", targetColor);
             }
             if (bumpMap != null && mat.HasProperty("_BumpMap") && mat.GetTexture("_BumpMap") == null)
             {
@@ -350,10 +359,22 @@ namespace RecompCrushCorp.Editor
                 mat.EnableKeyword("_EMISSION");
             }
 
-            if (isLilToon && !isCutout && !isTransparent)
+            bool isLilToonOverlay = isLilToon &&
+                                    (mat.name.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     mat.name.IndexOf("lash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     mat.name.IndexOf("blush", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     mat.name.IndexOf("tear", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     mat.name.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     mat.name.IndexOf("lens", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            if (isLilToon && !isLilToonOverlay)
             {
                 if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 0f);
                 if (mat.HasProperty("_AlphaClip")) mat.SetFloat("_AlphaClip", 0f);
+                if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)BlendMode.One);
+                if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)BlendMode.Zero);
+                if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 1);
+                if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
                 if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.25f);
                 if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
                 mat.DisableKeyword("_ALPHATEST_ON");

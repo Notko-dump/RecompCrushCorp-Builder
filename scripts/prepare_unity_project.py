@@ -809,195 +809,138 @@ def patch_scripts(assets_dir: Path) -> None:
 \t\tBuildLightweightVisualFromSource(src, scaleFactor);
 \t}
 
-\tprivate static readonly System.Collections.Generic.Dictionary<int, Mesh> s_recompCombinedMeshCache = new System.Collections.Generic.Dictionary<int, Mesh>();
-\tprivate static readonly System.Collections.Generic.Dictionary<int, Material[]> s_recompCombinedMatCache = new System.Collections.Generic.Dictionary<int, Material[]>();
+\tprivate struct RecompCityProxyInfo
+\t{
+\t\tpublic Vector3 Center;
+\t\tpublic Vector3 Size;
+\t\tpublic Material Mat;
+\t}
+
+\tprivate static readonly System.Collections.Generic.Dictionary<int, RecompCityProxyInfo> s_recompProxyCache = new System.Collections.Generic.Dictionary<int, RecompCityProxyInfo>();
+\tprivate static Mesh s_recompUnitBoxMesh;
+\tprivate static Material s_recompFallbackBuildingMat;
+
+\tprivate static Mesh GetRecompUnitBoxMesh()
+\t{
+\t\tif (s_recompUnitBoxMesh != null) return s_recompUnitBoxMesh;
+\t\tGameObject tmp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+\t\tMesh srcMesh = tmp.GetComponent<MeshFilter>().sharedMesh;
+\t\ts_recompUnitBoxMesh = srcMesh;
+\t\tUnityEngine.Object.Destroy(tmp);
+\t\treturn s_recompUnitBoxMesh;
+\t}
+
+\tprivate static Material GetRecompFallbackBuildingMat()
+\t{
+\t\tif (s_recompFallbackBuildingMat != null) return s_recompFallbackBuildingMat;
+\t\tShader s = Shader.Find("Universal Render Pipeline/Lit");
+\t\tif (s == null) s = Shader.Find("Standard");
+\t\ts_recompFallbackBuildingMat = new Material(s);
+\t\ts_recompFallbackBuildingMat.name = "RecompCityLowPolyMat";
+\t\ts_recompFallbackBuildingMat.color = new Color(0.55f, 0.58f, 0.64f, 1f);
+\t\tif (s_recompFallbackBuildingMat.HasProperty("_BaseColor")) s_recompFallbackBuildingMat.SetColor("_BaseColor", new Color(0.55f, 0.58f, 0.64f, 1f));
+\t\tif (s_recompFallbackBuildingMat.HasProperty("_Smoothness")) s_recompFallbackBuildingMat.SetFloat("_Smoothness", 0.2f);
+\t\ts_recompFallbackBuildingMat.enableInstancing = true;
+\t\treturn s_recompFallbackBuildingMat;
+\t}
 
 \tprivate void BuildLightweightVisualFromSource(GameObject src, Vector3 scaleFactor)
 \t{
 \t\tint cacheKey = src.GetInstanceID();
-\t\tMesh cachedMesh;
-\t\tMaterial[] cachedMats;
-\t\tif (s_recompCombinedMeshCache.TryGetValue(cacheKey, out cachedMesh) && cachedMesh != null && s_recompCombinedMatCache.TryGetValue(cacheKey, out cachedMats))
+\t\tRecompCityProxyInfo info;
+\t\tif (!s_recompProxyCache.TryGetValue(cacheKey, out info))
 \t\t{
-\t\t\tGameObject cachedRoot = new GameObject("RecompCityVisual");
-\t\t\tcachedRoot.transform.SetParent(transform, worldPositionStays: false);
-\t\t\tcachedRoot.transform.localPosition = Vector3.zero;
-\t\t\tcachedRoot.transform.localRotation = Quaternion.identity;
-\t\t\tcachedRoot.transform.localScale = scaleFactor;
-\t\t\tMeshFilter cmf = cachedRoot.AddComponent<MeshFilter>();
-\t\t\tcmf.sharedMesh = cachedMesh;
-\t\t\tMeshRenderer cmr = cachedRoot.AddComponent<MeshRenderer>();
-\t\t\tcmr.sharedMaterials = cachedMats;
-\t\t\tcmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-\t\t\tcmr.receiveShadows = false;
-\t\t\tcmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-\t\t\tcmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-\t\t\tcmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-\t\t\tnormalBuilding = cachedRoot;
-\t\t\tcachedRoot.SetActive(value: true);
-\t\t\treturn;
-\t\t}
-
-\t\tvar candidateFilters = new System.Collections.Generic.List<MeshFilter>();
-\t\tLODGroup lodGroup = src.GetComponentInChildren<LODGroup>(includeInactive: true);
-\t\tif (lodGroup != null)
-\t\t{
-\t\t\tLOD[] lods = lodGroup.GetLODs();
-\t\t\tif (lods != null && lods.Length > 0)
+\t\t\tBounds localBounds = new Bounds();
+\t\t\tbool hasBounds = false;
+\t\t\tMaterial chosenMat = null;
+\t\t\tMatrix4x4 invRoot = src.transform.worldToLocalMatrix;
+\t\t\tMeshFilter[] allFilters = src.GetComponentsInChildren<MeshFilter>(includeInactive: true);
+\t\t\tif (allFilters != null)
 \t\t\t{
-\t\t\t\tint lodIdx = lods.Length > 1 ? 1 : 0;
-\t\t\t\tif (lods[lodIdx].renderers != null)
+\t\t\t\tfor (int i = 0; i < allFilters.Length; i++)
 \t\t\t\t{
-\t\t\t\t\tforeach (Renderer r in lods[lodIdx].renderers)
+\t\t\t\t\tMeshFilter mf = allFilters[i];
+\t\t\t\t\tif (mf == null || mf.sharedMesh == null) continue;
+\t\t\t\t\tstring n = mf.gameObject.name;
+\t\t\t\t\tif (n.IndexOf("debris", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t    n.IndexOf("dust", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t    n.IndexOf("vfx", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t    n.IndexOf("particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+\t\t\t\t\t    n.IndexOf("trigger", StringComparison.OrdinalIgnoreCase) >= 0)
 \t\t\t\t\t{
-\t\t\t\t\t\tif (r == null) continue;
-\t\t\t\t\t\tMeshFilter lmf = r.GetComponent<MeshFilter>();
-\t\t\t\t\t\tif (lmf != null && lmf.sharedMesh != null) candidateFilters.Add(lmf);
+\t\t\t\t\t\tcontinue;
 \t\t\t\t\t}
-\t\t\t\t}
-\t\t\t}
-\t\t}
-\t\tif (candidateFilters.Count == 0)
-\t\t{
-\t\t\tMeshFilter rootMf = src.GetComponent<MeshFilter>();
-\t\t\tMeshRenderer rootMr = src.GetComponent<MeshRenderer>();
-\t\t\tif (rootMf != null && rootMf.sharedMesh != null && rootMr != null && rootMr.sharedMaterials != null && rootMr.sharedMaterials.Length > 0)
-\t\t\t{
-\t\t\t\tcandidateFilters.Add(rootMf);
-\t\t\t}
-\t\t\telse
-\t\t\t{
-\t\t\t\tMeshFilter[] allFilters = src.GetComponentsInChildren<MeshFilter>(includeInactive: true);
-\t\t\t\tif (allFilters != null)
-\t\t\t\t{
-\t\t\t\t\tforeach (MeshFilter mf in allFilters)
-\t\t\t\t\t{
-\t\t\t\t\t\tif (mf == null || mf.sharedMesh == null) continue;
-\t\t\t\t\t\tstring n = mf.gameObject.name;
-\t\t\t\t\t\tif (n.IndexOf("debris", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("dust", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("vfx", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("trigger", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("LOD2", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t\t    n.IndexOf("LOD3", StringComparison.OrdinalIgnoreCase) >= 0)
-\t\t\t\t\t\t{
-\t\t\t\t\t\t\tcontinue;
-\t\t\t\t\t\t}
-\t\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
-\t\t\t\t\t\tif (mr == null || mr.sharedMaterials == null || mr.sharedMaterials.Length == 0) continue;
-\t\t\t\t\t\tcandidateFilters.Add(mf);
-\t\t\t\t\t}
-\t\t\t\t}
-\t\t\t}
-\t\t}
-\t\tif (candidateFilters.Count == 0)
-\t\t{
-\t\t\treturn;
-\t\t}
-
-\t\tbool allReadable = true;
-\t\tint totalVerts = 0;
-\t\tfor (int i = 0; i < candidateFilters.Count; i++)
-\t\t{
-\t\t\tMesh m = candidateFilters[i].sharedMesh;
-\t\t\tif (!m.isReadable) { allReadable = false; break; }
-\t\t\ttotalVerts += m.vertexCount;
-\t\t}
-
-\t\tif (allReadable && totalVerts > 0 && totalVerts < 250000)
-\t\t{
-\t\t\ttry
-\t\t\t{
-\t\t\t\tvar combines = new System.Collections.Generic.List<CombineInstance>();
-\t\t\t\tvar matList = new System.Collections.Generic.List<Material>();
-\t\t\t\tMatrix4x4 invRoot = src.transform.worldToLocalMatrix;
-\t\t\t\tforeach (MeshFilter mf in candidateFilters)
-\t\t\t\t{
-\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
-\t\t\t\t\tMaterial[] mats = mr.sharedMaterials;
-\t\t\t\t\tint subCount = Mathf.Min(mf.sharedMesh.subMeshCount, mats.Length);
 \t\t\t\t\tMatrix4x4 rel = invRoot * mf.transform.localToWorldMatrix;
-\t\t\t\t\tfor (int s = 0; s < subCount; s++)
+\t\t\t\t\tBounds b = mf.sharedMesh.bounds;
+\t\t\t\t\tVector3 c = rel.MultiplyPoint3x4(b.center);
+\t\t\t\t\tVector3 ext = b.extents;
+\t\t\t\t\tVector3 axisX = rel.MultiplyVector(new Vector3(ext.x, 0f, 0f));
+\t\t\t\t\tVector3 axisY = rel.MultiplyVector(new Vector3(0f, ext.y, 0f));
+\t\t\t\t\tVector3 axisZ = rel.MultiplyVector(new Vector3(0f, 0f, ext.z));
+\t\t\t\t\tVector3 worldExt = new Vector3(
+\t\t\t\t\t\tMathf.Abs(axisX.x) + Mathf.Abs(axisY.x) + Mathf.Abs(axisZ.x),
+\t\t\t\t\t\tMathf.Abs(axisX.y) + Mathf.Abs(axisY.y) + Mathf.Abs(axisZ.y),
+\t\t\t\t\t\tMathf.Abs(axisX.z) + Mathf.Abs(axisY.z) + Mathf.Abs(axisZ.z));
+\t\t\t\t\tBounds transformed = new Bounds(c, worldExt * 2f);
+\t\t\t\t\tif (!hasBounds)
 \t\t\t\t\t{
-\t\t\t\t\t\tif (mats[s] != null && !mats[s].enableInstancing) mats[s].enableInstancing = true;
-\t\t\t\t\t\tcombines.Add(new CombineInstance { mesh = mf.sharedMesh, subMeshIndex = s, transform = rel });
-\t\t\t\t\t\tmatList.Add(mats[s]);
+\t\t\t\t\t\tlocalBounds = transformed;
+\t\t\t\t\t\thasBounds = true;
+\t\t\t\t\t}
+\t\t\t\t\telse
+\t\t\t\t\t{
+\t\t\t\t\t\tlocalBounds.Encapsulate(transformed);
+\t\t\t\t\t}
+\t\t\t\t\tif (chosenMat == null)
+\t\t\t\t\t{
+\t\t\t\t\t\tMeshRenderer mr = mf.GetComponent<MeshRenderer>();
+\t\t\t\t\t\tif (mr != null && mr.sharedMaterials != null)
+\t\t\t\t\t\t{
+\t\t\t\t\t\t\tfor (int m = 0; m < mr.sharedMaterials.Length; m++)
+\t\t\t\t\t\t\t{
+\t\t\t\t\t\t\t\tif (mr.sharedMaterials[m] != null)
+\t\t\t\t\t\t\t\t{
+\t\t\t\t\t\t\t\t\tchosenMat = mr.sharedMaterials[m];
+\t\t\t\t\t\t\t\t\tif (!chosenMat.enableInstancing) chosenMat.enableInstancing = true;
+\t\t\t\t\t\t\t\t\tbreak;
+\t\t\t\t\t\t\t\t}
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t}
 \t\t\t\t\t}
 \t\t\t\t}
-\t\t\t\tif (combines.Count > 0)
-\t\t\t\t{
-\t\t\t\t\tMesh combined = new Mesh();
-\t\t\t\t\tcombined.name = "RecompCity_" + src.name;
-\t\t\t\t\tcombined.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-\t\t\t\t\tcombined.CombineMeshes(combines.ToArray(), false, true);
-\t\t\t\t\tcombined.UploadMeshData(true);
-\t\t\t\t\tMaterial[] combinedMats = matList.ToArray();
-\t\t\t\t\ts_recompCombinedMeshCache[cacheKey] = combined;
-\t\t\t\t\ts_recompCombinedMatCache[cacheKey] = combinedMats;
-
-\t\t\t\t\tGameObject rootObj = new GameObject("RecompCityVisual");
-\t\t\t\t\trootObj.transform.SetParent(transform, worldPositionStays: false);
-\t\t\t\t\trootObj.transform.localPosition = Vector3.zero;
-\t\t\t\t\trootObj.transform.localRotation = Quaternion.identity;
-\t\t\t\t\trootObj.transform.localScale = scaleFactor;
-\t\t\t\t\tMeshFilter rmf = rootObj.AddComponent<MeshFilter>();
-\t\t\t\t\trmf.sharedMesh = combined;
-\t\t\t\t\tMeshRenderer rmr = rootObj.AddComponent<MeshRenderer>();
-\t\t\t\t\trmr.sharedMaterials = combinedMats;
-\t\t\t\t\trmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-\t\t\t\t\trmr.receiveShadows = false;
-\t\t\t\t\trmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-\t\t\t\t\trmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-\t\t\t\t\trmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-\t\t\t\t\tnormalBuilding = rootObj;
-\t\t\t\t\trootObj.SetActive(value: true);
-\t\t\t\t\treturn;
-\t\t\t\t}
 \t\t\t}
-\t\t\tcatch (Exception)
+\t\t\tif (!hasBounds)
 \t\t\t{
+\t\t\t\treturn;
 \t\t\t}
+\t\t\tinfo = new RecompCityProxyInfo
+\t\t\t{
+\t\t\t\tCenter = localBounds.center,
+\t\t\t\tSize = new Vector3(
+\t\t\t\t\tMathf.Max(0.25f, localBounds.size.x),
+\t\t\t\t\tMathf.Max(0.25f, localBounds.size.y),
+\t\t\t\t\tMathf.Max(0.25f, localBounds.size.z)),
+\t\t\t\tMat = chosenMat != null ? chosenMat : GetRecompFallbackBuildingMat()
+\t\t\t};
+\t\t\ts_recompProxyCache[cacheKey] = info;
 \t\t}
 
-\t\tGameObject root = new GameObject("RecompCityVisual");
-\t\troot.transform.SetParent(transform, worldPositionStays: false);
-\t\troot.transform.localPosition = Vector3.zero;
-\t\troot.transform.localRotation = Quaternion.identity;
-\t\troot.transform.localScale = scaleFactor;
-\t\tint created = 0;
-\t\tforeach (MeshFilter mf in candidateFilters)
-\t\t{
-\t\t\tMeshRenderer srcMr = mf.GetComponent<MeshRenderer>();
-\t\t\tif (srcMr == null || srcMr.sharedMaterials == null || srcMr.sharedMaterials.Length == 0) continue;
-\t\t\tvar child = new GameObject(mf.gameObject.name);
-\t\t\tchild.transform.SetParent(root.transform, worldPositionStays: false);
-\t\t\tApplyRelativeTransform(src.transform, mf.transform, child.transform);
-\t\t\tMeshFilter dstMf = child.AddComponent<MeshFilter>();
-\t\t\tdstMf.sharedMesh = mf.sharedMesh;
-\t\t\tMeshRenderer dstMr = child.AddComponent<MeshRenderer>();
-\t\t\tMaterial[] mats = srcMr.sharedMaterials;
-\t\t\tdstMr.sharedMaterials = mats;
-\t\t\tfor (int m = 0; m < mats.Length; m++)
-\t\t\t{
-\t\t\t\tif (mats[m] != null && !mats[m].enableInstancing) mats[m].enableInstancing = true;
-\t\t\t}
-\t\t\tdstMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-\t\t\tdstMr.receiveShadows = false;
-\t\t\tdstMr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-\t\t\tdstMr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-\t\t\tdstMr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-\t\t\tcreated++;
-\t\t}
-\t\tif (created > 0)
-\t\t{
-\t\t\tnormalBuilding = root;
-\t\t\troot.SetActive(value: true);
-\t\t}
-\t\telse
-\t\t{
-\t\t\tUnityEngine.Object.Destroy(root);
-\t\t}
+\t\tGameObject proxy = new GameObject("RecompCityVisual");
+\t\tproxy.transform.SetParent(transform, worldPositionStays: false);
+\t\tproxy.transform.localPosition = Vector3.Scale(info.Center, scaleFactor);
+\t\tproxy.transform.localRotation = Quaternion.identity;
+\t\tproxy.transform.localScale = Vector3.Scale(info.Size, scaleFactor);
+\t\tMeshFilter pmf = proxy.AddComponent<MeshFilter>();
+\t\tpmf.sharedMesh = GetRecompUnitBoxMesh();
+\t\tMeshRenderer pmr = proxy.AddComponent<MeshRenderer>();
+\t\tpmr.sharedMaterial = info.Mat != null ? info.Mat : GetRecompFallbackBuildingMat();
+\t\tpmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+\t\tpmr.receiveShadows = false;
+\t\tpmr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+\t\tpmr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+\t\tpmr.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+\t\tnormalBuilding = proxy;
+\t\tproxy.SetActive(value: true);
 \t}
 
 \tprivate static void ApplyRelativeTransform(Transform root, Transform node, Transform dst)
