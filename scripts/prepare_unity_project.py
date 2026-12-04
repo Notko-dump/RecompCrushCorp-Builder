@@ -1276,19 +1276,35 @@ namespace RecompCrushCorp.Runtime
 
 \t\t\tSkinnedMeshRenderer[] smrs = UnityEngine.Object.FindObjectsByType<SkinnedMeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 \t\t\tint fixedMats = 0;
+\t\t\tint loggedEmi = 0;
 \t\t\tvar seen = new System.Collections.Generic.HashSet<int>();
 \t\t\tfor (int i = 0; i < smrs.Length; i++)
 \t\t\t{
 \t\t\t\tSkinnedMeshRenderer smr = smrs[i];
 \t\t\t\tif (smr == null) continue;
 \t\t\t\tsmr.updateWhenOffscreen = true;
+\t\t\t\tTransform rootT = smr.transform.root;
+\t\t\t\tbool isEmi = (rootT != null && rootT.name.IndexOf("Emi", StringComparison.OrdinalIgnoreCase) >= 0) ||
+\t\t\t\t             smr.gameObject.name.IndexOf("Emi", StringComparison.OrdinalIgnoreCase) >= 0;
 \t\t\t\tMaterial[] mats = smr.sharedMaterials;
 \t\t\t\tif (mats == null) continue;
 \t\t\t\tfor (int m = 0; m < mats.Length; m++)
 \t\t\t\t{
 \t\t\t\t\tMaterial mat = mats[m];
-\t\t\t\t\tif (mat == null || !seen.Add(mat.GetInstanceID())) continue;
+\t\t\t\t\tif (mat == null) continue;
 \t\t\t\t\tstring matName = mat.name ?? string.Empty;
+\t\t\t\t\tstring sn = mat.shader != null ? mat.shader.name : "<null>";
+\t\t\t\t\tif (isEmi && loggedEmi < 40)
+\t\t\t\t\t{
+\t\t\t\t\t\tTexture dbgTex = mat.HasProperty("_BaseMap") ? mat.GetTexture("_BaseMap") : null;
+\t\t\t\t\t\tif (dbgTex == null && mat.HasProperty("_MainTex")) dbgTex = mat.GetTexture("_MainTex");
+\t\t\t\t\t\tDebug.Log("[RecompCrushCorp] EmiSMR: obj=" + smr.gameObject.name +
+\t\t\t\t\t\t          " en=" + smr.enabled + " act=" + smr.gameObject.activeInHierarchy +
+\t\t\t\t\t\t          " mesh=" + (smr.sharedMesh != null ? smr.sharedMesh.name : "<null>") +
+\t\t\t\t\t\t          " mat=" + matName + " shader=" + sn + " tex=" + (dbgTex != null ? dbgTex.name : "<null>"));
+\t\t\t\t\t\tloggedEmi++;
+\t\t\t\t\t}
+\t\t\t\t\tif (!seen.Add(mat.GetInstanceID())) continue;
 \t\t\t\t\tbool isOverlay = matName.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0 ||
 \t\t\t\t\t                 matName.IndexOf("lash", StringComparison.OrdinalIgnoreCase) >= 0 ||
 \t\t\t\t\t                 matName.IndexOf("blush", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1297,13 +1313,9 @@ namespace RecompCrushCorp.Runtime
 \t\t\t\t\t                 matName.IndexOf("lens", StringComparison.OrdinalIgnoreCase) >= 0;
 \t\t\t\t\tif (isOverlay) continue;
 
-\t\t\t\t\tstring sn = mat.shader != null ? mat.shader.name : string.Empty;
 \t\t\t\t\tbool badShader = mat.shader == null ||
 \t\t\t\t\t                 !mat.shader.isSupported ||
-\t\t\t\t\t                 sn.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t                 sn.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t                 sn.IndexOf("ltspass", StringComparison.OrdinalIgnoreCase) >= 0 ||
-\t\t\t\t\t                 sn.StartsWith("Hidden/", StringComparison.OrdinalIgnoreCase);
+\t\t\t\t\t                 sn != "Universal Render Pipeline/Lit";
 \t\t\t\t\tbool badUrpAlpha = sn == "Universal Render Pipeline/Lit" &&
 \t\t\t\t\t                   ((mat.HasProperty("_Surface") && mat.GetFloat("_Surface") > 0.5f) ||
 \t\t\t\t\t                    (mat.HasProperty("_AlphaClip") && mat.GetFloat("_AlphaClip") > 0.5f) ||
