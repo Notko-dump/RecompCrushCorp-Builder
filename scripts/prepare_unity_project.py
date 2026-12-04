@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1276,35 +1277,20 @@ namespace RecompCrushCorp.Runtime
 
 \t\t\tSkinnedMeshRenderer[] smrs = UnityEngine.Object.FindObjectsByType<SkinnedMeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 \t\t\tint fixedMats = 0;
-\t\t\tint loggedEmi = 0;
 \t\t\tvar seen = new System.Collections.Generic.HashSet<int>();
 \t\t\tfor (int i = 0; i < smrs.Length; i++)
 \t\t\t{
 \t\t\t\tSkinnedMeshRenderer smr = smrs[i];
 \t\t\t\tif (smr == null) continue;
 \t\t\t\tsmr.updateWhenOffscreen = true;
-\t\t\t\tTransform rootT = smr.transform.root;
-\t\t\t\tbool isEmi = (rootT != null && rootT.name.IndexOf("Emi", StringComparison.OrdinalIgnoreCase) >= 0) ||
-\t\t\t\t             smr.gameObject.name.IndexOf("Emi", StringComparison.OrdinalIgnoreCase) >= 0;
 \t\t\t\tMaterial[] mats = smr.sharedMaterials;
 \t\t\t\tif (mats == null) continue;
 \t\t\t\tfor (int m = 0; m < mats.Length; m++)
 \t\t\t\t{
 \t\t\t\t\tMaterial mat = mats[m];
-\t\t\t\t\tif (mat == null) continue;
+\t\t\t\t\tif (mat == null || !seen.Add(mat.GetInstanceID())) continue;
 \t\t\t\t\tstring matName = mat.name ?? string.Empty;
-\t\t\t\t\tstring sn = mat.shader != null ? mat.shader.name : "<null>";
-\t\t\t\t\tif (isEmi && loggedEmi < 40)
-\t\t\t\t\t{
-\t\t\t\t\t\tTexture dbgTex = mat.HasProperty("_BaseMap") ? mat.GetTexture("_BaseMap") : null;
-\t\t\t\t\t\tif (dbgTex == null && mat.HasProperty("_MainTex")) dbgTex = mat.GetTexture("_MainTex");
-\t\t\t\t\t\tDebug.Log("[RecompCrushCorp] EmiSMR: obj=" + smr.gameObject.name +
-\t\t\t\t\t\t          " en=" + smr.enabled + " act=" + smr.gameObject.activeInHierarchy +
-\t\t\t\t\t\t          " mesh=" + (smr.sharedMesh != null ? smr.sharedMesh.name : "<null>") +
-\t\t\t\t\t\t          " mat=" + matName + " shader=" + sn + " tex=" + (dbgTex != null ? dbgTex.name : "<null>"));
-\t\t\t\t\t\tloggedEmi++;
-\t\t\t\t\t}
-\t\t\t\t\tif (!seen.Add(mat.GetInstanceID())) continue;
+\t\t\t\t\tstring sn = mat.shader != null ? mat.shader.name : string.Empty;
 \t\t\t\t\tbool isOverlay = matName.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0 ||
 \t\t\t\t\t                 matName.IndexOf("lash", StringComparison.OrdinalIgnoreCase) >= 0 ||
 \t\t\t\t\t                 matName.IndexOf("blush", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1850,6 +1836,69 @@ def remove_broken_compute_stubs(assets_dir: Path) -> None:
         print(f"Removed {removed} broken LatticeCompute stub(s)")
 
 
+def resolve_case_insensitive_asset_collisions(assets_dir: Path) -> int:
+    """Rename assets that collide only by filename casing on Linux ext4.
+
+    Unity's AssetDatabase is strictly case-insensitive and silently ignores
+    ALL files in a case-only collision (causing missing meshes like Emi's
+    body/face/hair/eyes/belt/button and missing textures like body.png/face.png).
+    Renaming colliding files together with their .meta files preserves their
+    GUIDs so every prefab, scene, and material reference resolves cleanly.
+    """
+    renamed = 0
+    # Walk bottom-up so child collisions are resolved before parent directory renames.
+    for root_str, dirnames, filenames in os.walk(assets_dir, topdown=False):
+        dirpath = Path(root_str)
+        rel_parts = dirpath.relative_to(assets_dir).parts
+        if rel_parts and rel_parts[0] == "Scripts":
+            continue
+
+        entries = [dirpath / name for name in dirnames] + [
+            dirpath / name for name in filenames if not name.endswith(".meta")
+        ]
+        if len(entries) < 2:
+            continue
+
+        groups: dict[str, list[Path]] = {}
+        used_lower: set[str] = set()
+        for entry in entries:
+            key = entry.name.lower()
+            used_lower.add(key)
+            groups.setdefault(key, []).append(entry)
+
+        for key, group in sorted(groups.items()):
+            if len(group) < 2:
+                continue
+            group.sort(key=lambda p: p.name)
+            for p in group[1:]:
+                if p.is_dir():
+                    stem, suffix = p.name, ""
+                else:
+                    stem, suffix = p.stem, p.suffix
+                idx = 1
+                while True:
+                    candidate_name = f"{stem}__case{idx}{suffix}"
+                    if candidate_name.lower() not in used_lower:
+                        break
+                    idx += 1
+                new_path = p.with_name(candidate_name)
+                p.rename(new_path)
+                used_lower.add(candidate_name.lower())
+
+                old_meta = p.with_name(p.name + ".meta")
+                if old_meta.exists():
+                    new_meta = new_path.with_name(new_path.name + ".meta")
+                    old_meta.rename(new_meta)
+
+                renamed += 1
+                print(
+                    f"Resolved case collision: {p.relative_to(assets_dir)} -> {new_path.relative_to(assets_dir)}"
+                )
+
+    print(f"Resolved {renamed} case-insensitive asset collision(s) under {assets_dir}")
+    return renamed
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: prepare_unity_project.py <unity-project-root>", file=sys.stderr)
@@ -1860,6 +1909,7 @@ def main() -> int:
         print(f"Assets directory missing under {project_root}", file=sys.stderr)
         return 1
 
+    resolve_case_insensitive_asset_collisions(assets_dir)
     patch_scripts(assets_dir)
     write_runtime_input_bootstrap(assets_dir)
     remove_broken_compute_stubs(assets_dir)
